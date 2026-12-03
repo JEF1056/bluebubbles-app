@@ -124,6 +124,20 @@ List<Message> collectThreadMessages(
     }
   }
 
+  if (useDb) {
+    try {
+      final dbReplies = Message.find(
+        cond: Message_.threadOriginatorGuid.equals(rootGuid).and(Message_.dateDeleted.isNull()),
+      );
+      for (final m in dbReplies) {
+        if (m.associatedMessageGuid != null) continue;
+        if (targetParts.isEmpty || targetParts.contains(m.normalizedThreadPart)) {
+          addMessage(m);
+        }
+      }
+    } catch (_) {}
+  }
+
   if (includeOriginator) {
     final originator = root.message ??
         service.struct.getThreadOriginator(rootGuid) ??

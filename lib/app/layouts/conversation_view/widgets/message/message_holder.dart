@@ -545,7 +545,7 @@ class _MessageHolderState extends State<MessageHolder> with AutomaticKeepAliveCl
                                                               !widget.cvController.inSelectMode.value &&
                                                               !isEditing(e.part) &&
                                                               !samsung,
-                                                          showHoverBar: !kIsWeb && constraints.maxWidth >= 440,
+                                                          showHoverBar: constraints.maxWidth >= 440,
                                                           isFromMe: message.isFromMe!,
                                                           controller: controller,
                                                           part: e,

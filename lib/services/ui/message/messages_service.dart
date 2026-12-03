@@ -1905,7 +1905,6 @@ class MessagesService extends GetxController {
   /// shows comes through here, wherever it was fetched from: a reaction is a message of its own, often on a different
   /// page from the message it reacts to, so they're looked up by the messages they target.
   Future<void> _loadReactions(List<Message> messages) async {
-    if (kIsWeb) return;
     final guids = messages.where((m) => !m.isReaction && m.guid != null).map((m) => m.guid!).toList();
     if (guids.isEmpty) return;
     try {

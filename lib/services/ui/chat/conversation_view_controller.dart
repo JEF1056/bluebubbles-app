@@ -185,6 +185,7 @@ class ConversationViewController extends StatefulController with GetSingleTicker
   final RxList<Message> selected = <Message>[].obs;
   final RxList<MessageEditEntry> editing = <MessageEditEntry>[].obs;
   final GlobalKey typingInfoKey = GlobalKey();
+  final RxBool recipientNotifsSilenced = false.obs;
   final RxBool showPillRow = false.obs;
   final RxDouble pillRowHeight = 0.0.obs;
 

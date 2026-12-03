@@ -186,25 +186,23 @@ class _ConversationPanelState extends State<ConversationPanel> with ThemeHelpers
                           )),
                     ],
                   ),
-                  if (!kIsWeb) const SettingsDivider(padding: EdgeInsets.only(left: 16.0)),
-                  if (!kIsWeb)
-                    SettingsTile(
-                      title: "Message Options Order",
-                      subtitle:
-                          "Set the order for the options when ${SettingsSvc.settings.doubleTapForDetails.value ? "double-tapping" : "pressing and holding"} a message",
-                      onTap: () {
-                        NavigationSvc.pushSettings(
-                          context,
-                          const MessageOptionsOrderPanel(),
-                        );
-                      },
-                      trailing: const NextButton(),
-                    ),
-                  if (!kIsWeb) const SettingsDivider(padding: EdgeInsets.only(left: 16.0)),
-                  if (!kIsWeb)
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
+                  const SettingsDivider(padding: EdgeInsets.only(left: 16.0)),
+                  SettingsTile(
+                    title: "Message Options Order",
+                    subtitle:
+                        "Set the order for the options when ${SettingsSvc.settings.doubleTapForDetails.value ? "double-tapping" : "pressing and holding"} a message",
+                    onTap: () {
+                      NavigationSvc.pushSettings(
+                        context,
+                        const MessageOptionsOrderPanel(),
+                      );
+                    },
+                    trailing: const NextButton(),
+                  ),
+                  const SettingsDivider(padding: EdgeInsets.only(left: 16.0)),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                         SettingsTile(
                           title: "Sync Group Chat Icons",
                           trailing: Obx(() => gettingIcons.value == null

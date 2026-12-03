@@ -483,7 +483,22 @@ class Message {
     return result as dynamic;
   }
 
-  static Message? findRemovedStickerTapback(Message removal) => null;
+  static Message? findRemovedStickerTapback(Message removal) {
+    if (removal.associatedMessageGuid == null) return null;
+    var condition = Message_.associatedMessageGuid.equals(removal.associatedMessageGuid!) &
+        Message_.associatedMessageType.equals(ReactionTypes.STICKER) &
+        Message_.isFromMe.equals(removal.isFromMe ?? false);
+    if (removal.isFromMe != true && removal.handleId != null) {
+      condition = condition & Message_.handleId.equals(removal.handleId!);
+    }
+    if (removal.dateCreated != null) {
+      condition = condition & Message_.dateCreated.lessOrEqual(removal.dateCreated!.millisecondsSinceEpoch);
+    }
+    final query = (HtmlDatabase.messages.query(condition)..order(Message_.dateCreated, flags: Order.descending)).build();
+    final candidates = query.find();
+    query.close();
+    return candidates.firstWhereOrNull((m) => (m.associatedMessagePart ?? 0) == (removal.associatedMessagePart ?? 0));
+  }
 
   static List<Message> find({Condition<Message>? cond}) {
     final query = HtmlDatabase.messages.query(cond).build();
@@ -493,8 +508,12 @@ class Message {
   }
 
   static Future<List<Message>> findAsync({Condition<Message>? cond}) async {
-    final results = await MessageInterface.findAsync(conditionJson: null);
-    return (results as List).cast<Message>();
+    final query = HtmlDatabase.messages.query(cond).build();
+    try {
+      return await query.findAsync();
+    } finally {
+      query.close();
+    }
   }
 
   static Future<void> delete(String guid) async {

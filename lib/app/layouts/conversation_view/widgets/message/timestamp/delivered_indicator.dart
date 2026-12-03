@@ -213,10 +213,11 @@ class _DeliveredIndicatorState extends State<DeliveredIndicator> with ThemeHelpe
       !_isGroup &&
       (message.isFromMe ?? false) &&
       message.guid != null &&
+      (controller.cvController?.recipientNotifsSilenced.value ?? false) &&
       (controller.dateRead.value ?? message.dateRead) == null &&
       controller.wasDeliveredQuietly.value &&
       !controller.didNotifyRecipient.value &&
-      (controller.showDeliveredIndicator.value || widget.forceShow);
+      controller.showDeliveredIndicator.value;
 
   Future<void> _onNotifyAnyway() async {
     final guid = message.guid;
@@ -234,33 +235,73 @@ class _DeliveredIndicatorState extends State<DeliveredIndicator> with ThemeHelpe
 
   Widget? _buildNotifyAnywayControl({required bool material, required bool hasBackground}) {
     if (!_canNotifyAnyway) return null;
-    final fallbackColor = material ? context.theme.colorScheme.onSurfaceVariant : context.theme.colorScheme.outline;
-    final baseStyle = WallpaperContrast.unbubbledStyle(
-      material ? context.theme.textTheme.bodySmall! : context.theme.textTheme.labelSmall!,
-      hasWallpaper: hasBackground,
-      fallbackColor: fallbackColor,
+    final cs = context.theme.colorScheme;
+    final baseLabelStyle = context.theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600);
+    const evenHeight = TextHeightBehavior(
+      applyHeightToFirstAscent: true,
+      applyHeightToLastDescent: true,
+      leadingDistribution: TextLeadingDistribution.even,
     );
+    final label = _notifyingAnyway ? "Notifying…" : "Notify Anyway";
+    final Widget control;
+    if (!material && iOS) {
+      control = MouseRegion(
+        cursor: _notifyingAnyway ? SystemMouseCursors.basic : SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _notifyingAnyway ? null : _onNotifyAnyway,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerHigh.withValues(alpha: 0.72),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Text(
+              label,
+              textHeightBehavior: evenHeight,
+              style: baseLabelStyle?.copyWith(color: cs.primary, height: 1.2),
+            ),
+          ),
+        ),
+      );
+    } else {
+      final hasWallpaper = hasBackground;
+      final ink = InkWell(
+        borderRadius: BorderRadius.circular(hasWallpaper ? 12 : 16),
+        onTap: _notifyingAnyway ? null : _onNotifyAnyway,
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: hasWallpaper ? 4 : 10, vertical: hasWallpaper ? 3 : 4),
+          child: hasWallpaper
+              ? Text(
+                  label,
+                  style: WallpaperContrast.unbubbledStyle(
+                    baseLabelStyle ?? const TextStyle(),
+                    hasWallpaper: true,
+                  ),
+                )
+              : Text(
+                  label,
+                  textHeightBehavior: evenHeight,
+                  style: baseLabelStyle?.copyWith(color: cs.onSecondaryContainer, height: 1.2),
+                ),
+        ),
+      );
+      control = hasWallpaper
+          ? ink
+          : Material(
+              color: cs.secondaryContainer.withValues(alpha: 0.8),
+              borderRadius: BorderRadius.circular(16),
+              clipBehavior: Clip.antiAlias,
+              child: ink,
+            );
+    }
     return BlurFadeSwitcher(
       alignment: AlignmentDirectional.centerEnd,
       animateSize: true,
-      child: _notifyingAnyway
-          ? Text(
-              "Notifying…",
-              key: const ValueKey('notifying_anyway'),
-              style: baseStyle.copyWith(fontWeight: FontWeight.normal),
-            )
-          : MouseRegion(
-              key: const ValueKey('notify_anyway'),
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: _onNotifyAnyway,
-                child: Text(
-                  "Notify Anyway",
-                  style: baseStyle.copyWith(fontWeight: material ? FontWeight.w500 : FontWeight.w600),
-                ),
-              ),
-            ),
+      child: KeyedSubtree(
+        key: ValueKey(_notifyingAnyway ? 'notifying_anyway' : 'notify_anyway'),
+        child: control,
+      ),
     );
   }
 
@@ -344,6 +385,7 @@ class _DeliveredIndicatorState extends State<DeliveredIndicator> with ThemeHelpe
         controller.isTranslating.value;
         controller.wasDeliveredQuietly.value;
         controller.didNotifyRecipient.value;
+        controller.cvController?.recipientNotifsSilenced.value;
         final isRelative = SettingsSvc.settings.skin.value != Skins.iOS;
         if (!shouldShow) {
           _ticker.sync(null, isRelative: false);
@@ -379,7 +421,7 @@ class _DeliveredIndicatorState extends State<DeliveredIndicator> with ThemeHelpe
               crossAxisAlignment: (message.isFromMe ?? false) ? CrossAxisAlignment.end : CrossAxisAlignment.start,
               children: [
                 statusWidget,
-                const SizedBox(height: 1),
+                SizedBox(height: translationWidget == null ? 3 : 1),
                 actionWidget,
               ],
             );

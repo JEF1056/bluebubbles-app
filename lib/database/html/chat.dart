@@ -566,8 +566,10 @@ class Chat {
       return messages;
     }
 
-    final messageGuids = messages.map((e) => e.guid!).toList();
-    _loadSupplementalDataAsync(messages, messageGuids, totalStopwatch, onSupplementalDataLoaded);
+    if (onSupplementalDataLoaded != null) {
+      final messageGuids = messages.map((e) => e.guid!).toList();
+      _loadSupplementalDataAsync(messages, messageGuids, totalStopwatch, onSupplementalDataLoaded);
+    }
 
     totalStopwatch.stop();
     Logger.debug("[getMessagesAsync] RETURNED (Phase 1 complete): ${totalStopwatch.elapsedMilliseconds}ms");

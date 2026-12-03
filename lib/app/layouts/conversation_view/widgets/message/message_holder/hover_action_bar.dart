@@ -358,83 +358,85 @@ class _MessageHoverBarState extends State<MessageHoverBar> {
     final hasWebUrl = widget.part.attachments.firstOrNull?.webUrl?.isNotEmpty ?? false;
     final hasText = !isNullOrEmpty(widget.part.fullText);
 
-    return AnimatedOpacity(
-      opacity: active ? 1.0 : 0.0,
-      duration: const Duration(milliseconds: 100),
-      child: IgnorePointer(
-        ignoring: !active,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (supportsTapback && !isTemp && _message.guid != null)
-                Tooltip(
-                  message: 'Add reaction',
-                  child: InkWell(
-                    key: _reactBtnKey,
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: _openReactPopover,
-                    child: SizedBox(
-                      width: 28,
-                      height: 28,
-                      child: Icon(Icons.add_reaction_outlined, size: 17, color: iconColor),
+    return SelectionContainer.disabled(
+      child: AnimatedOpacity(
+        opacity: active ? 1.0 : 0.0,
+        duration: const Duration(milliseconds: 100),
+        child: IgnorePointer(
+          ignoring: !active,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (supportsTapback && !isTemp && _message.guid != null)
+                  Tooltip(
+                    message: 'Add reaction',
+                    child: InkWell(
+                      key: _reactBtnKey,
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: _openReactPopover,
+                      child: SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: Icon(Icons.add_reaction_outlined, size: 17, color: iconColor),
+                      ),
                     ),
                   ),
-                ),
-              if (canReply)
-                Tooltip(
-                  message: 'Reply',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: () {
-                      widget.cvController.replyToMessage = MessageReplyContext(
-                        _message,
-                        widget.part.part,
-                        attachmentGuid: widget.part.attachments.length == 1 ? widget.part.attachments.first.guid : null,
-                      );
-                      widget.cvController.focusNode.requestFocus();
-                    },
-                    child: SizedBox(
-                      width: 28,
-                      height: 28,
-                      child: Icon(Icons.reply_rounded, size: 17, color: iconColor),
+                if (canReply)
+                  Tooltip(
+                    message: 'Reply',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () {
+                        widget.cvController.replyToMessage = MessageReplyContext(
+                          _message,
+                          widget.part.part,
+                          attachmentGuid: widget.part.attachments.length == 1 ? widget.part.attachments.first.guid : null,
+                        );
+                        widget.cvController.focusNode.requestFocus();
+                      },
+                      child: SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: Icon(Icons.reply_rounded, size: 17, color: iconColor),
+                      ),
                     ),
                   ),
+                PopupMenuButton<_HoverMenuItem>(
+                  tooltip: 'More options',
+                  padding: EdgeInsets.zero,
+                  onOpened: () => _setPopoverOpen(true),
+                  onCanceled: () => _setPopoverOpen(false),
+                  onSelected: (item) {
+                    _setPopoverOpen(false);
+                    _handleMenuSelected(item);
+                  },
+                  itemBuilder: (_) => [
+                    if (hasText)
+                      const PopupMenuItem(value: _HoverMenuItem.copyText, child: Text('Copy text')),
+                    if (canEdit)
+                      const PopupMenuItem(value: _HoverMenuItem.edit, child: Text('Edit')),
+                    if (canUnsend)
+                      const PopupMenuItem(value: _HoverMenuItem.unsend, child: Text('Unsend')),
+                    if (hasAttachment)
+                      const PopupMenuItem(value: _HoverMenuItem.download, child: Text('Download')),
+                    if (kIsWeb && hasWebUrl)
+                      const PopupMenuItem(value: _HoverMenuItem.openInBrowser, child: Text('Open in browser')),
+                    if (!isTemp && (hasText || hasAttachment))
+                      const PopupMenuItem(value: _HoverMenuItem.forward, child: Text('Forward')),
+                    const PopupMenuItem(value: _HoverMenuItem.select, child: Text('Select')),
+                    const PopupMenuItem(value: _HoverMenuItem.info, child: Text('Info')),
+                    const PopupMenuItem(value: _HoverMenuItem.delete, child: Text('Delete')),
+                  ],
+                  child: SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: Icon(Icons.more_vert, size: 17, color: iconColor),
+                  ),
                 ),
-              PopupMenuButton<_HoverMenuItem>(
-                tooltip: 'More options',
-                padding: EdgeInsets.zero,
-                onOpened: () => _setPopoverOpen(true),
-                onCanceled: () => _setPopoverOpen(false),
-                onSelected: (item) {
-                  _setPopoverOpen(false);
-                  _handleMenuSelected(item);
-                },
-                itemBuilder: (_) => [
-                  if (hasText)
-                    const PopupMenuItem(value: _HoverMenuItem.copyText, child: Text('Copy text')),
-                  if (canEdit)
-                    const PopupMenuItem(value: _HoverMenuItem.edit, child: Text('Edit')),
-                  if (canUnsend)
-                    const PopupMenuItem(value: _HoverMenuItem.unsend, child: Text('Unsend')),
-                  if (hasAttachment)
-                    const PopupMenuItem(value: _HoverMenuItem.download, child: Text('Download')),
-                  if (kIsWeb && hasWebUrl)
-                    const PopupMenuItem(value: _HoverMenuItem.openInBrowser, child: Text('Open in browser')),
-                  if (!isTemp && (hasText || hasAttachment))
-                    const PopupMenuItem(value: _HoverMenuItem.forward, child: Text('Forward')),
-                  const PopupMenuItem(value: _HoverMenuItem.select, child: Text('Select')),
-                  const PopupMenuItem(value: _HoverMenuItem.info, child: Text('Info')),
-                  const PopupMenuItem(value: _HoverMenuItem.delete, child: Text('Delete')),
-                ],
-                child: SizedBox(
-                  width: 28,
-                  height: 28,
-                  child: Icon(Icons.more_vert, size: 17, color: iconColor),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -517,7 +519,7 @@ class _HoverablePartRowState extends State<HoverablePartRow> {
           ...widget.leadingChildren,
           // Place before bubble so conditionalReverse puts hover bar on the inner/open side
           // (left of sent bubbles, right of received bubbles) instead of pushing edges inward.
-          if (!kIsWeb && widget.showHoverBar)
+          if (widget.showHoverBar)
             MessageHoverBar(
               controller: widget.controller,
               part: widget.part,

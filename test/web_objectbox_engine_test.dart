@@ -678,5 +678,52 @@ void main() {
       expect(attachments.count(), 1);
       expect(attachments.getAll().single.message.targetId, resynced.id);
     });
+
+    test('Message.findAsync respects condition and findRemovedStickerTapback matches prior sticker', () async {
+      final messages = store.box<Message>();
+      final t1 = DateTime.utc(2026, 3, 2, 10, 0, 0);
+      final t2 = DateTime.utc(2026, 3, 2, 10, 1, 0);
+
+      messages.putMany([
+        Message(
+          guid: 'target-msg',
+          text: 'Base',
+          dateCreated: t1,
+          isFromMe: false,
+        ),
+        Message(
+          guid: 'sticker-match',
+          associatedMessageGuid: 'target-msg',
+          associatedMessageType: '2007',
+          associatedMessagePart: 1,
+          isFromMe: false,
+          handleId: 42,
+          dateCreated: t1,
+        ),
+        Message(
+          guid: 'sticker-wrong-part',
+          associatedMessageGuid: 'target-msg',
+          associatedMessageType: '2007',
+          associatedMessagePart: 0,
+          isFromMe: false,
+          handleId: 42,
+          dateCreated: t1,
+        ),
+      ]);
+
+      final filtered = await Message.findAsync(cond: Message_.guid.equals('target-msg'));
+      expect(filtered.map((m) => m.guid), ['target-msg']);
+
+      final removal = Message(
+        guid: 'sticker-removal',
+        associatedMessageGuid: 'target-msg',
+        associatedMessageType: '3007',
+        associatedMessagePart: 1,
+        isFromMe: false,
+        handleId: 42,
+        dateCreated: t2,
+      );
+      expect(Message.findRemovedStickerTapback(removal)?.guid, 'sticker-match');
+    });
   });
 }

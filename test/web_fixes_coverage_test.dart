@@ -5,6 +5,7 @@ import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/messag
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/message_holder/hover_action_bar.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/message_holder/reply_bubble_section.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/popup/actions/media_actions.dart';
+import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/popup/details_menu_action.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reply/reply_line_painter.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/text_field/conversation_text_field.dart';
 import 'package:bluebubbles/app/layouts/findmy/findmy_controller.dart';
@@ -398,6 +399,18 @@ void main() {
       expect(find.byIcon(Icons.add_reaction_outlined), findsOneWidget);
       expect(find.byIcon(Icons.reply_rounded), findsOneWidget);
       expect(find.byIcon(Icons.more_vert), findsOneWidget);
+      final selectionContainer = tester.widget<SelectionContainer>(
+        find.ancestor(
+          of: find.byIcon(Icons.add_reaction_outlined),
+          matching: find.byType(SelectionContainer),
+        ).first,
+      );
+      expect(selectionContainer.registrar, isNull);
+    });
+
+    test('DetailsMenuAction.CopyAttachment supports Web alongside Desktop', () {
+      expect(DetailsMenuAction.CopyAttachment.platformSupport & PlatformSupport.web, isNonZero);
+      expect(DetailsMenuAction.CopyAttachment.platformSupport & PlatformSupport.desktop, isNonZero);
     });
   });
 

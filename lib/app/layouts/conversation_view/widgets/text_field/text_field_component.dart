@@ -544,7 +544,7 @@ class TextFieldComponentState extends State<TextFieldComponent> {
                                       item.onPressed?.call();
                                     })
                                   : item,
-                            if (!kIsDesktop && !kIsWeb && controller != null && txtController.allowFormatting)
+                            if (!kIsDesktop && controller != null && txtController.allowFormatting)
                               ContextMenuButtonItem(
                                 onPressed: () {
                                   editableTextState.hideToolbar();

@@ -242,7 +242,7 @@ void main() {
   });
 
   group('UnreadSeparator widget', () {
-    testWidgets('renders hairlines, primary color, typography, and margins', (tester) async {
+    testWidgets('renders white hairlines, white text, typography, and margins', (tester) async {
       const primary = Color(0xFF123456);
       final theme = ThemeData(
         colorScheme: const ColorScheme.light(primary: primary),
@@ -265,11 +265,18 @@ void main() {
       expect(find.text('Unread'), findsNWidgets(2));
 
       final textWidget = tester.widget<Text>(find.text('Unread').first);
-      expect(textWidget.style?.color, primary);
+      expect(textWidget.style?.color, Colors.white);
       expect(textWidget.style?.fontSize, 12.0);
       expect(textWidget.style?.height, 16.0 / 12.0);
       expect(textWidget.style?.letterSpacing, 0.4);
       expect(textWidget.style?.fontWeight, FontWeight.w400);
+
+      final hairlines = tester
+          .widgetList<Container>(find.byType(Container))
+          .where((c) => c.constraints?.maxHeight == 1.0 && c.color != null)
+          .toList();
+      expect(hairlines.length, 4);
+      expect(hairlines.every((c) => c.color == Colors.white), isTrue);
 
       final paddings = tester.widgetList<Padding>(find.byType(Padding)).toList();
       expect(

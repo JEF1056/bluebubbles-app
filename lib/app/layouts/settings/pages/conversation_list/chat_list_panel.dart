@@ -129,13 +129,13 @@ class _ChatListPanelState extends State<ChatListPanel> with ThemeHelpers {
                           isThreeLine: true,
                         )),
                     const SettingsDivider(padding: EdgeInsets.only(left: 16.0)),
-                    if (!kIsDesktop && !kIsWeb)
+                    if (!kIsDesktop)
                       const SettingsTile(
                         title: "Pin Configuration",
                         subtitle: "The row and column count of the pin grid. ",
                         isThreeLine: true,
                       ),
-                    if (!kIsDesktop && !kIsWeb)
+                    if (!kIsDesktop)
                       Row(
                         children: <Widget>[
                           const Padding(
@@ -162,7 +162,7 @@ class _ChatListPanelState extends State<ChatListPanel> with ThemeHelpers {
                           const SizedBox(width: 20),
                         ],
                       ),
-                    if (!kIsDesktop && !kIsWeb)
+                    if (!kIsDesktop)
                       Row(
                         children: <Widget>[
                           const Padding(
@@ -189,7 +189,7 @@ class _ChatListPanelState extends State<ChatListPanel> with ThemeHelpers {
                           const SizedBox(width: 20),
                         ],
                       ),
-                    if (!kIsDesktop && !kIsWeb)
+                    if (!kIsDesktop)
                       Row(
                         children: <Widget>[
                           const Padding(
@@ -216,7 +216,7 @@ class _ChatListPanelState extends State<ChatListPanel> with ThemeHelpers {
                           const SizedBox(width: 20),
                         ],
                       ),
-                    if (!kIsWeb) const SettingsDivider(padding: EdgeInsets.only(left: 16.0)),
+                    const SettingsDivider(padding: EdgeInsets.only(left: 16.0)),
                     if (kIsDesktop)
                       SettingsTile(
                         title:

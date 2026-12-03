@@ -1023,7 +1023,7 @@ class _MessagePopupState extends State<MessagePopup> with TickerProviderStateMix
               ? (widget.controller.showOriginalTranslation.value ? "Show Translation" : "Show Original")
               : null,
         ),
-      if (showDownload)
+      if (showDownload && (!kIsWeb || part.attachments.firstOrNull?.mimeStart == 'image'))
         DetailsMenuActionWidget(
           onTap: () => popup_media_actions.copyAttachment(_buildActionContext(DetailsMenuAction.CopyAttachment)),
           action: DetailsMenuAction.CopyAttachment,

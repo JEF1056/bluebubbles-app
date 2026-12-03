@@ -198,6 +198,9 @@ class MessagesViewState extends State<MessagesView> with MessagesServiceMixin, T
       }
 
       if (!mounted) return;
+      if (chat.isIMessage && !chat.isGroup) {
+        getFocusState();
+      }
       _cancelPostLoadTransition?.call();
       _cancelPostLoadTransition = runAfterRouteTransition(context, () {
         if (!mounted) return;
@@ -281,40 +284,50 @@ class MessagesViewState extends State<MessagesView> with MessagesServiceMixin, T
       scrollController.highlight(index, highlightDuration: const Duration(milliseconds: 2000));
       return;
     }
-    // otherwise fetch until it is loaded
-    if (kIsWeb || chat.id == null) {
-      await _loadMoreMessages(limit: 100);
-      index = _messages.indexWhere((element) => element.guid == guid);
-      if (index != -1) {
-        await scrollController.scrollToIndex(index, preferPosition: AutoScrollPosition.middle);
-        scrollController.highlight(index, highlightDuration: const Duration(milliseconds: 2000));
-      } else {
-        showSnackbar("Error", "Failed to find message!", type: SnackbarType.error);
+    // Otherwise check local DB first to jump directly to the needed offset,
+    // then fall back to paginated fetches (e.g. for uncached Web/older history).
+    if (chat.id != null) {
+      final message = Message.findOne(guid: guid);
+      if (message?.id != null) {
+        final query = (Database.messages.query(Message_.dateDeleted.isNull().and(Message_.dateCreated.notNull()))
+              ..link(Message_.chat, Chat_.id.equals(chat.id!))
+              ..order(Message_.dateCreated, flags: Order.descending))
+            .build();
+        final List<int> ids;
+        try {
+          ids = await query.findIdsAsync();
+        } finally {
+          query.close();
+        }
+        final pos = ids.indexOf(message!.id!);
+        if (pos != -1) {
+          await _loadMoreMessages(limit: pos + 10);
+          if (!mounted) return;
+          index = _messages.indexWhere((element) => element.guid == guid);
+          if (index != -1) {
+            await scrollController.scrollToIndex(index, preferPosition: AutoScrollPosition.middle);
+            scrollController.highlight(index, highlightDuration: const Duration(milliseconds: 2000));
+            return;
+          }
+        }
       }
-      return;
     }
-    final message = Message.findOne(guid: guid);
-    if (message?.id == null) {
-      showSnackbar("Error", "Failed to find message!", type: SnackbarType.error);
-      return;
+
+    int loadAttempts = 0;
+    int waitAttempts = 0;
+    while (index == -1 && !noMoreMessages && loadAttempts < 20 && waitAttempts < 50 && mounted) {
+      if (fetching) {
+        waitAttempts++;
+        await Future.delayed(const Duration(milliseconds: 100));
+        continue;
+      }
+      loadAttempts++;
+      await _loadMoreMessages(limit: 100);
+      if (!mounted) return;
+      index = _messages.indexWhere((element) => element.guid == guid);
     }
-    final query = (Database.messages.query(Message_.dateDeleted.isNull().and(Message_.dateCreated.notNull()))
-          ..link(Message_.chat, Chat_.id.equals(chat.id!))
-          ..order(Message_.dateCreated, flags: Order.descending))
-        .build();
-    final List<int> ids;
-    try {
-      ids = await query.findIdsAsync();
-    } finally {
-      query.close();
-    }
-    final pos = ids.indexOf(message!.id!);
-    if (pos == -1) {
-      showSnackbar("Error", "Failed to find message!", type: SnackbarType.error);
-      return;
-    }
-    await _loadMoreMessages(limit: pos + 10);
-    index = _messages.indexWhere((element) => element.guid == guid);
+
+    if (!mounted) return;
     if (index != -1) {
       await scrollController.scrollToIndex(index, preferPosition: AutoScrollPosition.middle);
       scrollController.highlight(index, highlightDuration: const Duration(milliseconds: 2000));
@@ -517,6 +530,20 @@ class MessagesViewState extends State<MessagesView> with MessagesServiceMixin, T
     }
   }
 
+  void getFocusState() {
+    if (!SettingsSvc.serverDetails.isMinMonterey) return;
+    final recipient = chat.handles.firstOrNull;
+    if (recipient != null) {
+      HttpSvc.handle.handleFocusState(recipient.address).then((response) {
+        if (!mounted) return;
+        final status = response.data['data']['status'];
+        controller.recipientNotifsSilenced.value = status != "none";
+      }).catchError((error, stack) async {
+        Logger.error('Failed to get focus state!', error: error, trace: stack);
+      });
+    }
+  }
+
   void handleUpdatedMessage(Message message, {String? oldGuid}) {
     // Check if widget is still mounted before processing
     if (!mounted) return;
@@ -526,6 +553,14 @@ class MessagesViewState extends State<MessagesView> with MessagesServiceMixin, T
     if (index != -1) {
       _messages[index] = message;
       Logger.debug("handleUpdatedMessage: Updated message at index $index");
+      if (chat.isIMessage && !chat.isGroup && message.isFromMe == true) {
+        if ((message.wasDeliveredQuietly && !controller.recipientNotifsSilenced.value) ||
+            (!message.wasDeliveredQuietly &&
+                message.dateDelivered != null &&
+                controller.recipientNotifsSilenced.value)) {
+          getFocusState();
+        }
+      }
     } else {
       Logger.warn("handleUpdatedMessage: Message ${oldGuid ?? message.guid} not found in list");
     }

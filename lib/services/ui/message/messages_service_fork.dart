@@ -79,37 +79,58 @@ extension MessagesServiceFork on MessagesService {
   void _hydrateThreadOriginators(
     Iterable<Message> messages, {
     ConversationViewController? controller,
+    int depth = 0,
+    Set<String>? visited,
   }) {
+    if (depth >= 10) return;
     final cvController = controller ??
         (Get.isRegistered<ConversationViewController>(tag: tag)
             ? Get.find<ConversationViewController>(tag: tag)
             : null);
+    final seen = visited ?? <String>{};
     for (final m in messages) {
-      final guid = m.threadOriginatorGuid;
-      if (guid == null || guid.isEmpty) continue;
-      if (struct.getThreadOriginator(guid) != null) continue;
+      String? guid = m.threadOriginatorGuid;
+      int chainDepth = depth;
+      while (guid != null && guid.isNotEmpty && chainDepth < 10 && seen.add(guid)) {
+        final existing = struct.getThreadOriginator(guid);
+        if (existing != null) {
+          guid = existing.threadOriginatorGuid;
+          chainDepth++;
+          continue;
+        }
 
-      Message? threadOriginator;
-      try {
-        threadOriginator = Message.findOne(guid: guid);
-      } catch (_) {}
+        Message? threadOriginator;
+        try {
+          threadOriginator = Message.findOne(guid: guid);
+        } catch (_) {}
 
-      if (threadOriginator != null) {
-        final c = getOrCreateState(threadOriginator);
-        if (cvController != null) c.cvController = cvController;
-        struct.addThreadOriginator(threadOriginator);
-        continue;
+        if (threadOriginator != null) {
+          final c = getOrCreateState(threadOriginator);
+          if (cvController != null) c.cvController = cvController;
+          struct.addThreadOriginator(threadOriginator);
+          guid = threadOriginator.threadOriginatorGuid;
+          chainDepth++;
+          continue;
+        }
+
+        unawaited(_fetchMissingThreadOriginator(
+          guid,
+          controller: cvController,
+          depth: chainDepth,
+          visited: seen,
+        ));
+        break;
       }
-
-      unawaited(_fetchMissingThreadOriginator(guid, controller: cvController));
     }
   }
 
   Future<void> _fetchMissingThreadOriginator(
     String guid, {
     ConversationViewController? controller,
+    int depth = 0,
+    Set<String>? visited,
   }) async {
-    if (_fetchingOriginatorGuids.contains(guid) || _missingOriginatorGuids.contains(guid)) return;
+    if (depth >= 10 || _fetchingOriginatorGuids.contains(guid) || _missingOriginatorGuids.contains(guid)) return;
     if (!GetIt.I.isRegistered<HttpService>()) return;
     _fetchingOriginatorGuids.add(guid);
     try {
@@ -135,6 +156,14 @@ extension MessagesServiceFork on MessagesService {
         if (reply.threadOriginatorGuid == guid && reply.guid != null) {
           triggerMessageUpdate(reply.guid!);
         }
+      }
+      if (originator.threadOriginatorGuid != null && originator.threadOriginatorGuid!.isNotEmpty) {
+        _hydrateThreadOriginators(
+          [originator],
+          controller: cvController,
+          depth: depth + 1,
+          visited: visited,
+        );
       }
     } catch (_) {
       // Best-effort hydration; avoid crashing on offline/transient failures.

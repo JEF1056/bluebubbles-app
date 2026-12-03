@@ -1,3 +1,5 @@
+import 'package:bluebubbles/app/components/wallpaper/wallpaper_contrast.dart';
+import 'package:bluebubbles/app/state/chat_state_scope.dart';
 import 'package:flutter/material.dart';
 
 class UnreadSeparator extends StatelessWidget {
@@ -10,7 +12,8 @@ class UnreadSeparator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final primaryColor = Theme.of(context).colorScheme.primary;
+    const color = Colors.white;
+    final hasWallpaper = ChatStateScope.maybeOf(context)?.hasCustomWallpaper ?? false;
     return Padding(
       padding: EdgeInsets.only(
         top: 16.0,
@@ -22,7 +25,7 @@ class UnreadSeparator extends StatelessWidget {
           Expanded(
             child: Container(
               height: 1.0,
-              color: primaryColor,
+              color: color,
             ),
           ),
           Padding(
@@ -31,18 +34,19 @@ class UnreadSeparator extends StatelessWidget {
               "Unread",
               textAlign: TextAlign.center,
               style: TextStyle(
-                color: primaryColor,
+                color: color,
                 fontSize: 12.0,
                 height: 16.0 / 12.0,
                 letterSpacing: 0.4,
                 fontWeight: FontWeight.w400,
+                shadows: hasWallpaper ? WallpaperContrast.unbubbledTextShadows : null,
               ),
             ),
           ),
           Expanded(
             child: Container(
               height: 1.0,
-              color: primaryColor,
+              color: color,
             ),
           ),
         ],

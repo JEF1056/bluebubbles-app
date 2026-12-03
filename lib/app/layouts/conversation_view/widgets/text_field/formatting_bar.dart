@@ -3,11 +3,12 @@ import 'package:bluebubbles/app/layouts/conversation_view/widgets/text_field/tex
 import 'package:bluebubbles/database/global/attributed_body.dart';
 import 'package:bluebubbles/helpers/helpers.dart';
 import 'package:bluebubbles/services/services.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 /// Formatting controls shown above the composer input while text is selected or formatting is active. Effects are
-/// behind one button: on mobile it swaps the keyboard for [TextFormattingPanel], on desktop it opens a popover.
+/// behind one button: on mobile it swaps the keyboard for [TextFormattingPanel], on desktop/web it opens a popover.
 class FormattingBar extends StatelessWidget {
   const FormattingBar({super.key, required this.controller, required this.focusNode, this.conversation});
 
@@ -29,7 +30,7 @@ class FormattingBar extends StatelessWidget {
         }
         // Also up while a style is toggled on or any of the text is formatted
         if (controller.selection.isCollapsed && !controller.hasActiveFormatting) return const SizedBox.shrink();
-        final usePanel = !kIsDesktop && conversation != null;
+        final usePanel = !kIsDesktop && !kIsWeb && conversation != null;
         // The selection menu covers the bar here, so its "Text Effects" item opens the panel instead
         if (usePanel && !controller.selection.isCollapsed) return const SizedBox.shrink();
         final colors = context.theme.colorScheme;
