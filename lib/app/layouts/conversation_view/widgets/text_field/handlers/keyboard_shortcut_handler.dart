@@ -26,6 +26,37 @@ class KeyboardShortcutHandler {
     required this.isChatCreator,
   });
 
+  /// Shared TextInputAction contract for both the main chat bar and thread composer.
+  static TextInputAction textInputAction({
+    bool? isDesktopOrWeb,
+    bool? sendWithReturn,
+  }) {
+    final desktopOrWeb = isDesktopOrWeb ?? (kIsDesktop || kIsWeb);
+    final enabled = sendWithReturn ?? SettingsSvc.settings.sendWithReturn.value;
+    return enabled && !desktopOrWeb ? TextInputAction.send : TextInputAction.newline;
+  }
+
+  /// Shared Enter/Return send key contract for both the main chat bar and thread composer.
+  static bool isSendKeyEvent(
+    KeyEvent ev, {
+    bool? isDesktopOrWeb,
+    bool? sendWithReturn,
+    bool? isShiftPressed,
+    bool? isAltPressed,
+  }) {
+    if (ev is! KeyDownEvent) return false;
+    final desktopOrWeb = isDesktopOrWeb ?? (kIsDesktop || kIsWeb);
+    final isEnter = ev.logicalKey == LogicalKeyboardKey.enter ||
+        ev.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (desktopOrWeb) {
+      final shift = isShiftPressed ?? HardwareKeyboard.instance.isShiftPressed;
+      final alt = isAltPressed ?? HardwareKeyboard.instance.isAltPressed;
+      return isEnter && !shift && !alt;
+    }
+    final enabled = sendWithReturn ?? SettingsSvc.settings.sendWithReturn.value;
+    return enabled && (ev.physicalKey == PhysicalKeyboardKey.enter || isEnter);
+  }
+
   /// Handle general keyboard shortcuts (non-autocomplete).
   /// Returns a [KeyEventResult] indicating whether the event was handled.
   KeyEventResult handleKeyEvent(KeyEvent ev) {
@@ -86,10 +117,7 @@ class KeyboardShortcutHandler {
     }
 
     // Desktop/Web: Enter (without Shift/Alt) or Ctrl/Cmd+Enter sends message
-    if ((kIsDesktop || kIsWeb) &&
-        ev.logicalKey == LogicalKeyboardKey.enter &&
-        !HardwareKeyboard.instance.isShiftPressed &&
-        !HardwareKeyboard.instance.isAltPressed) {
+    if ((kIsDesktop || kIsWeb) && KeyboardShortcutHandler.isSendKeyEvent(ev, isDesktopOrWeb: true)) {
       sendMessage();
       controller.focusNode.requestFocus();
       return KeyEventResult.handled;
@@ -97,7 +125,7 @@ class KeyboardShortcutHandler {
 
     // Mobile: Physical Enter key with sendWithReturn setting
     if (kIsDesktop || kIsWeb) return KeyEventResult.ignored;
-    if (ev.physicalKey == PhysicalKeyboardKey.enter && SettingsSvc.settings.sendWithReturn.value) {
+    if (KeyboardShortcutHandler.isSendKeyEvent(ev, isDesktopOrWeb: false)) {
       if (!isNullOrEmpty(messageTextController.text) || !isNullOrEmpty(controller.subjectTextController.text)) {
         sendMessage();
         controller.focusNode.previousFocus();

@@ -9,10 +9,10 @@ import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/popup/
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/popup/message_popup_action_context.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/popup/widgets/emoji_tapback_picker.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reply/reply_line_painter.dart';
+import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reply/reply_thread_popup.dart';
 import 'package:bluebubbles/app/state/message_state.dart';
 import 'package:bluebubbles/database/models.dart';
 import 'package:bluebubbles/helpers/helpers.dart';
-import 'package:bluebubbles/models/models.dart' show MessageReplyContext;
 import 'package:bluebubbles/services/backend/settings/actions/shared_preferences_messaging_actions.dart';
 import 'package:bluebubbles/services/services.dart';
 import 'package:bluebubbles/utils/logger/logger.dart';
@@ -389,12 +389,19 @@ class _MessageHoverBarState extends State<MessageHoverBar> {
                     child: InkWell(
                       borderRadius: BorderRadius.circular(14),
                       onTap: () {
-                        widget.cvController.replyToMessage = MessageReplyContext(
+                        final openedThread = triggerReplyOrOpenThread(
+                          context,
                           _message,
                           widget.part.part,
-                          attachmentGuid: widget.part.attachments.length == 1 ? widget.part.attachments.first.guid : null,
+                          MessagesSvc(chat.guid),
+                          widget.cvController,
+                          part: widget.part,
+                          attachmentGuid:
+                              widget.part.attachments.length == 1 ? widget.part.attachments.first.guid : null,
                         );
-                        widget.cvController.focusNode.requestFocus();
+                        if (!openedThread) {
+                          widget.cvController.focusNode.requestFocus();
+                        }
                       },
                       child: SizedBox(
                         width: 28,

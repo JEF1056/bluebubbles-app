@@ -445,4 +445,51 @@ void main() {
     });
     expect(notifications.clearedMissedCallUuids, contains('ft-ringing-uuid'));
   });
+
+  test('stale server incoming snapshot does not revert locally-answered Android Telecom call', () {
+    final controller = ActiveCallController.instance;
+    controller.notifyTelecomActive(
+      'ft-local-answered-1',
+      isVideo: false,
+      callerName: 'Maya Lin',
+    );
+    expect(controller.state.phase, ActiveCallPhase.ongoing);
+    expect(controller.state.isTelecomCall, isTrue);
+    final localId = controller.state.localDeviceId;
+    expect(controller.state.activeDeviceId, localId);
+
+    // Server still reports `incoming` before the WebRTC bridge finishes answering on Mac.
+    controller.applyServerSession({
+      'uuid': 'ft-local-answered-1',
+      'status': 'incoming',
+      'is_video': false,
+      'is_audio': true,
+      'endpoint_on_mac': true,
+      'handle': {'address': '+15551234567'},
+    });
+
+    expect(controller.state.phase, ActiveCallPhase.ongoing);
+    expect(controller.state.isTelecomCall, isTrue);
+    expect(controller.state.activeDeviceId, localId);
+
+    // Remote device takeover or disconnect still updates state normally.
+    controller.applyServerSession({
+      'uuid': 'ft-local-answered-1',
+      'status': 'answered',
+      'is_video': false,
+      'is_audio': true,
+      'endpoint_on_mac': true,
+      'active_device_id': 'other-device-99',
+      'active_device_name': 'MacBook',
+    });
+    expect(controller.state.phase, ActiveCallPhase.ongoing);
+    expect(controller.state.isOnOtherDevice, isTrue);
+    expect(controller.state.isTelecomCall, isFalse);
+
+    controller.applyServerSession({
+      'uuid': 'ft-local-answered-1',
+      'status': 'disconnected',
+    });
+    expect(controller.state.phase, ActiveCallPhase.idle);
+  });
 }

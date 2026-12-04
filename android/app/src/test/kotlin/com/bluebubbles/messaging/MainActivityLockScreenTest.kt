@@ -345,4 +345,53 @@ class MainActivityLockScreenTest {
         )
         assertFalse(called)
     }
+
+    @Test
+    fun `shouldClearUnroutedAnswerIntent preserves OpenCall, OpenSummary, and live answer fallback`() {
+        assertFalse(
+            LockScreenCallPolicy.shouldClearUnroutedAnswerIntent(
+                intentType = "OpenCall",
+                answerExtra = false,
+                callUuid = "ft-open-call",
+                routed = false,
+                isPendingEnded = false
+            )
+        )
+        assertFalse(
+            LockScreenCallPolicy.shouldClearUnroutedAnswerIntent(
+                intentType = "OpenSummary",
+                answerExtra = false,
+                callUuid = "ft-open-summary",
+                routed = false,
+                isPendingEnded = false
+            )
+        )
+        assertFalse(
+            LockScreenCallPolicy.shouldClearUnroutedAnswerIntent(
+                intentType = "AnswerFaceTime",
+                answerExtra = true,
+                callUuid = "ft-live-fallback",
+                routed = false,
+                isPendingEnded = false
+            )
+        )
+        assertFalse(
+            LockScreenCallPolicy.shouldClearUnroutedAnswerIntent(
+                intentType = "AnswerFaceTime",
+                answerExtra = true,
+                callUuid = "ft-routed",
+                routed = true,
+                isPendingEnded = true
+            )
+        )
+        assertTrue(
+            LockScreenCallPolicy.shouldClearUnroutedAnswerIntent(
+                intentType = "AnswerFaceTime",
+                answerExtra = true,
+                callUuid = "ft-ended-stale",
+                routed = false,
+                isPendingEnded = true
+            )
+        )
+    }
 }

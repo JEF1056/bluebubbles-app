@@ -9,15 +9,18 @@ import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reply/
 import 'package:bluebubbles/database/models.dart';
 import 'package:bluebubbles/helpers/helpers.dart';
 import 'package:bluebubbles/services/services.dart';
-import 'package:bluebubbles/models/models.dart' show MessageReplyContext;
 import 'package:flutter/foundation.dart';
 
 void reply(MessagePopupActionContext ctx) {
   ctx.popDetails();
   final part = ctx.part;
-  ctx.cvController.replyToMessage = MessageReplyContext(
+  triggerReplyOrOpenThread(
+    ctx.context,
     ctx.message,
     part.part,
+    ctx.service,
+    ctx.cvController,
+    part: part,
     attachmentGuid: part.attachments.length == 1 ? part.attachments.first.guid : null,
   );
 }

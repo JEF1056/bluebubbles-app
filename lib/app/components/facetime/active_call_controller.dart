@@ -3006,6 +3006,17 @@ class ActiveCallController extends ChangeNotifier with WidgetsBindingObserver {
 
     final wasHeldHere = matchesPrev && prev.isHeldHere;
     final wasTelecom = matchesPrev && prev.isTelecomCall;
+    // A locally-answered Telecom call enters `ongoing` before the Mac finishes answering
+    // over the WebRTC bridge; ignore stale `incoming` snapshots so the UI doesn't bounce
+    // back to the pickup screen or restart the ringtone.
+    final keepLocalOngoing = nextPhase == ActiveCallPhase.incoming &&
+        matchesPrev &&
+        prev.phase == ActiveCallPhase.ongoing &&
+        wasTelecom &&
+        !nowOnOtherDevice;
+    final effectivePhase = keepLocalOngoing ? ActiveCallPhase.ongoing : nextPhase;
+    final effectiveActiveDeviceId = keepLocalOngoing ? (activeDeviceId ?? prev.activeDeviceId) : activeDeviceId;
+    final effectiveActiveDeviceName = keepLocalOngoing ? (activeDeviceName ?? prev.activeDeviceName) : activeDeviceName;
 
     // Remote device took over an active call from us -> close local Web tab / Telecom / WebRTC without hanging up server.
     if (nowOnOtherDevice && (wasHeldHere || wasTelecom || hasLocalWebRtc || _pendingCallTab != null)) {
@@ -3021,10 +3032,10 @@ class ActiveCallController extends ChangeNotifier with WidgetsBindingObserver {
 
     // Any answered/connecting call should ensure its incoming overlay is dismissed,
     // and remote-answered calls cancel any ringing native call/notification.
-    if (nextPhase == ActiveCallPhase.ongoing || nextPhase == ActiveCallPhase.connecting) {
+    if (effectivePhase == ActiveCallPhase.ongoing || effectivePhase == ActiveCallPhase.connecting) {
       _dismissOverlay(uuid, keepCallState: true);
     }
-    if (nextPhase == ActiveCallPhase.ongoing &&
+    if (effectivePhase == ActiveCallPhase.ongoing &&
         ((matchesPrev && prev.phase == ActiveCallPhase.incoming) || !matchesPrev) &&
         activeDeviceId != localDeviceId &&
         (nowOnOtherDevice || activeDeviceId == null)) {
@@ -3033,7 +3044,7 @@ class ActiveCallController extends ChangeNotifier with WidgetsBindingObserver {
 
     final prevAvatar = matchesPrev ? prev.avatarBytes : null;
     final nextTelecomCall = nowOnOtherDevice ? false : wasTelecom;
-    if (nextTelecomCall && !nowOnOtherDevice && nextPhase == ActiveCallPhase.ongoing) {
+    if (nextTelecomCall && !nowOnOtherDevice && effectivePhase == ActiveCallPhase.ongoing) {
       if (GetIt.I.isRegistered<MethodChannelService>() && !kIsWeb && Platform.isAndroid) {
         unawaited(
           MethodChannelSvc.actions.markFaceTimeCallActive(
@@ -3058,12 +3069,12 @@ class ActiveCallController extends ChangeNotifier with WidgetsBindingObserver {
 
     final startedAt = _parseTimestamp(data['started_at']) ?? (matchesPrev ? prev.startedAt : _now());
     final answeredAt = _parseTimestamp(data['answered_at']);
-    final connectedAt = nextPhase == ActiveCallPhase.ongoing
+    final connectedAt = effectivePhase == ActiveCallPhase.ongoing
         ? (answeredAt ?? (matchesPrev ? prev.connectedAt : null) ?? _now())
         : (matchesPrev ? prev.connectedAt : null);
 
     _state = ActiveCallState(
-      phase: nextPhase,
+      phase: effectivePhase,
       callUuid: uuid,
       callerName: callerName,
       callerAddress: callerAddress,
@@ -3080,27 +3091,27 @@ class ActiveCallController extends ChangeNotifier with WidgetsBindingObserver {
       chatGuid: chatGuid,
       isOutgoing: isOutgoing,
       isLinkOnly: isLinkOnly,
-      activeDeviceId: activeDeviceId,
-      activeDeviceName: activeDeviceName,
+      activeDeviceId: effectiveActiveDeviceId,
+      activeDeviceName: effectiveActiveDeviceName,
       startedAt: startedAt,
       localDeviceId: localDeviceId,
       endpointOnMac: endpointOnMac,
       fromIphone: fromIphone,
     );
 
-    if (nextPhase == ActiveCallPhase.incoming) {
+    if (effectivePhase == ActiveCallPhase.incoming) {
       _startIncomingRingtone(uuid);
     } else {
       _stopIncomingRingtone(uuid);
     }
 
-    if (nextPhase == ActiveCallPhase.outgoing && !nowOnOtherDevice && !isLinkOnly) {
+    if (effectivePhase == ActiveCallPhase.outgoing && !nowOnOtherDevice && !isLinkOnly) {
       _startOutgoingRingback(uuid);
     } else {
       _stopOutgoingRingback(uuid, isTelecomCall: nextTelecomCall);
     }
 
-    if (nextPhase == ActiveCallPhase.ongoing && connectedAt != null) {
+    if (effectivePhase == ActiveCallPhase.ongoing && connectedAt != null) {
       _startTickerFrom(connectedAt);
     } else {
       _stopTicker();

@@ -457,4 +457,60 @@ class WebRtcAudioClientTest {
         assertEquals(true, withoutDims["can_flip_camera"])
         assertEquals(true, withoutDims["front_camera"])
     }
+
+    @Test
+    fun `buildReconnectReplayBatch returns only pending on first connect`() {
+        val pending = listOf(
+            "ft-bridge-offer" to "offer-1",
+            "ft-bridge-ice" to "ice-1"
+        )
+        val batch = WebRtcAudioClient.buildReconnectReplayBatch(
+            isReconnect = false,
+            remoteDescriptionSet = false,
+            sentOffer = "stale-offer",
+            sentIce = listOf("stale-ice"),
+            pending = pending
+        )
+        assertEquals(pending, batch)
+    }
+
+    @Test
+    fun `buildReconnectReplayBatch replays offer and prior ICE before pending events on reconnect before answer`() {
+        val pending = listOf(
+            "ft-bridge-mute" to "mute-1",
+            "ft-bridge-ice" to "ice-3",
+            "ft-bridge-camera" to "cam-1"
+        )
+        val batch = WebRtcAudioClient.buildReconnectReplayBatch(
+            isReconnect = true,
+            remoteDescriptionSet = false,
+            sentOffer = "offer-1",
+            sentIce = listOf("ice-1", "ice-2"),
+            pending = pending
+        )
+        assertEquals(
+            listOf(
+                "ft-bridge-offer" to "offer-1",
+                "ft-bridge-ice" to "ice-1",
+                "ft-bridge-ice" to "ice-2",
+                "ft-bridge-ice" to "ice-3",
+                "ft-bridge-mute" to "mute-1",
+                "ft-bridge-camera" to "cam-1"
+            ),
+            batch
+        )
+    }
+
+    @Test
+    fun `buildReconnectReplayBatch does not replay offer on reconnect after remote answer`() {
+        val pending = listOf("ft-bridge-mute" to "mute-1")
+        val batch = WebRtcAudioClient.buildReconnectReplayBatch(
+            isReconnect = true,
+            remoteDescriptionSet = true,
+            sentOffer = "offer-1",
+            sentIce = listOf("ice-1"),
+            pending = pending
+        )
+        assertEquals(pending, batch)
+    }
 }

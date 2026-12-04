@@ -155,6 +155,17 @@ internal object LockScreenCallPolicy {
             }
         )
     }
+
+    fun shouldClearUnroutedAnswerIntent(
+        intentType: String?,
+        answerExtra: Boolean,
+        callUuid: String?,
+        routed: Boolean,
+        isPendingEnded: Boolean
+    ): Boolean {
+        if (routed || callUuid.isNullOrBlank()) return false
+        return intentType == "AnswerFaceTime" && answerExtra && isPendingEnded
+    }
 }
 
 class MainActivity : FlutterFragmentActivity() {
@@ -289,10 +300,18 @@ class MainActivity : FlutterFragmentActivity() {
                 isVideo = isVideo
             )
         }
-        if (!routed && !callUuid.isNullOrBlank()) {
-            CreateIncomingFaceTimeNotification.cancelIncomingCallNotification(this, callUuid)
+        if (LockScreenCallPolicy.shouldClearUnroutedAnswerIntent(
+                intentType = intent?.type,
+                answerExtra = intent?.getBooleanExtra("answer", false) == true,
+                callUuid = callUuid,
+                routed = routed,
+                isPendingEnded = !callUuid.isNullOrBlank() && FaceTimeConnectionService.isCallPendingEnded(callUuid)
+            )
+        ) {
+            CreateIncomingFaceTimeNotification.cancelIncomingCallNotification(this, callUuid!!)
             intent?.removeExtra("openCall")
             intent?.removeExtra("answer")
+            intent?.removeExtra("callUuid")
         }
     }
 

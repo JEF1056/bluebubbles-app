@@ -11,6 +11,7 @@ import 'package:bluebubbles/services/backend/settings/actions/shared_preferences
 import 'package:bluebubbles/services/backend/settings/actions/shared_preferences_theme_actions.dart';
 import 'package:bluebubbles/services/backend_ui_interop/event_dispatcher.dart' as bb_events;
 import 'package:bluebubbles/services/services.dart' hide EventDispatcher;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -271,5 +272,86 @@ void main() {
     await tester.tap(find.byKey(const Key('audio-speed-chip')));
     await tester.pump();
     expect(find.text('1x'), findsOneWidget);
+  });
+
+  testWidgets('Voice recorder hides Slide to cancel on desktop/web and avoids narrow overflow', (tester) async {
+    final chat = Chat(guid: 'iMessage;-;+15550005555', chatIdentifier: '+15550005555')
+      ..autoSendTypingIndicators = false;
+    const tag = 'voice-desktop-layout';
+    final controller = ConversationViewController(chat, tag_: tag);
+    controller.showRecording.value = true;
+    addTearDown(() => Get.delete<ConversationViewController>(tag: tag, force: true));
+
+    final fakeRecorder = _FakeAudioRecorder();
+    for (final width in [160.0, 480.0]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(useMaterial3: true),
+          home: Scaffold(
+            body: SizedBox(
+              width: width,
+              height: 56,
+              child: TextFieldRecordingOverlay(
+                controller: controller,
+                audioRecorder: fakeRecorder,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('voice-active-record-bar')), findsOneWidget);
+      expect(find.byKey(const Key('voice-record-cancel-button')), findsOneWidget);
+      expect(find.byKey(const Key('voice-record-pause-button')), findsOneWidget);
+      expect(find.text('Slide to cancel'), findsNothing);
+    }
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('Voice recorder uses compact Slide to cancel hint on mobile active state and hides on pause',
+      (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+    final chat = Chat(guid: 'iMessage;-;+15550006666', chatIdentifier: '+15550006666')
+      ..autoSendTypingIndicators = false;
+    const tag = 'voice-mobile-layout';
+    final controller = ConversationViewController(chat, tag_: tag);
+    controller.showRecording.value = true;
+    addTearDown(() => Get.delete<ConversationViewController>(tag: tag, force: true));
+
+    final fakeRecorder = _FakeAudioRecorder();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(useMaterial3: true),
+        home: Scaffold(
+          body: SizedBox(
+            width: 480,
+            height: 56,
+            child: TextFieldRecordingOverlay(
+              controller: controller,
+              audioRecorder: fakeRecorder,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final hintFinder = find.text('Slide to cancel');
+    expect(hintFinder, findsOneWidget);
+    final hintText = tester.widget<Text>(hintFinder);
+    expect(hintText.style?.fontSize ?? 0, lessThanOrEqualTo(13.0));
+
+    // Tapping pause hides the slide hint cleanly
+    await tester.tap(find.byKey(const Key('voice-record-pause-button')));
+    await tester.pump();
+    expect(find.text('Slide to cancel'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
   });
 }

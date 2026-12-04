@@ -449,9 +449,7 @@ class TextFieldComponentState extends State<TextFieldComponent> {
                         autofocus: (kIsWeb || kIsDesktop) && !isChatCreator,
                         enableSuggestions: true,
                         enableIMEPersonalizedLearning: !SettingsSvc.settings.incognitoKeyboard.value,
-                        textInputAction: SettingsSvc.settings.sendWithReturn.value && !kIsWeb && !kIsDesktop
-                            ? TextInputAction.send
-                            : TextInputAction.newline,
+                        textInputAction: KeyboardShortcutHandler.textInputAction(),
                         cursorColor: context.theme.colorScheme.primary,
                         cursorHeight: fontSize * 1.25,
                         decoration: InputDecoration(

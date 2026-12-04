@@ -9,6 +9,7 @@ import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/misc/t
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/popup/message_popup_holder.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reaction/reaction_holder.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reply/reply_bubble.dart';
+import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reply/reply_thread_popup.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/text/text_bubble.dart';
 import 'package:bluebubbles/app/state/message_state.dart';
 import 'package:bluebubbles/helpers/helpers.dart';
@@ -19,7 +20,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
-import 'package:bluebubbles/models/models.dart' show MessageReplyContext;
 
 /// Extracted child widget to reduce MessageHolder rebuild scope
 class MessagePartWrapper extends StatelessWidget {
@@ -105,7 +105,14 @@ class MessagePartWrapper extends StatelessWidget {
                   : (details) {
                       if (ReplyScope.maybeOf(context) != null) return;
                       if (replyOffset.value.abs() >= SlideToReply.replyThreshold) {
-                        cvController.replyToMessage = MessageReplyContext(message, part.part);
+                        triggerReplyOrOpenThread(
+                          context,
+                          message,
+                          part.part,
+                          MessagesSvc(chat.guid),
+                          cvController,
+                          part: part,
+                        );
                       }
                       replyOffset.value = 0;
                     },

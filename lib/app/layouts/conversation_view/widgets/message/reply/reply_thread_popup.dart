@@ -1,11 +1,13 @@
 import 'dart:ui';
 
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/message_holder.dart';
+import 'package:bluebubbles/app/layouts/conversation_view/widgets/text_field/handlers/keyboard_shortcut_handler.dart';
 import 'package:bluebubbles/app/state/chat_state_scope.dart';
 import 'package:bluebubbles/app/wrappers/bb_scaffold.dart';
 import 'package:bluebubbles/helpers/helpers.dart';
 import 'package:bluebubbles/database/database.dart';
 import 'package:bluebubbles/database/models.dart';
+import 'package:bluebubbles/models/models.dart' show MessageReplyContext;
 import 'package:bluebubbles/services/services.dart';
 import 'package:bluebubbles/services/ui/chat/send_data.dart';
 import 'package:collection/collection.dart';
@@ -154,12 +156,124 @@ List<Message> collectThreadMessages(
 
 String formatReplyCountLabel(int count) => "$count Repl${count == 1 ? 'y' : 'ies'}";
 
-void showReplyThread(BuildContext context, Message message, MessagePart part, MessagesService service,
-    ConversationViewController cvController) {
-  final root = resolveRootReplyTarget(message, part.part, service: service);
+/// Returns `true` when [message] at [partIndex] already belongs to a thread
+/// (either as a reply with `threadOriginatorGuid != null` or as an originator
+/// that has replies in memory).
+bool isMessageInThread(
+  Message message,
+  int partIndex,
+  MessagesService service, {
+  Iterable<int>? coveredPartIds,
+}) {
+  if (message.threadOriginatorGuid != null) return true;
+  if (message.guid == null) return false;
+  final parts = (coveredPartIds != null && coveredPartIds.isNotEmpty)
+      ? coveredPartIds.toSet()
+      : <int>{partIndex};
+  return collectThreadMessages(
+    message,
+    parts,
+    service,
+    includeOriginator: false,
+    useDb: false,
+  ).isNotEmpty;
+}
+
+/// Opens the reply thread view when [message] already belongs to a thread;
+/// otherwise sets [cvController.replyToMessage] to reply inline in the chat bar.
+/// Returns `true` if the thread view was opened.
+bool triggerReplyOrOpenThread(
+  BuildContext context,
+  Message message,
+  int partIndex,
+  MessagesService service,
+  ConversationViewController cvController, {
+  MessagePart? part,
+  String? attachmentGuid,
+  bool autoFocusComposer = true,
+}) {
+  if (!isMessageInThread(message, partIndex, service, coveredPartIds: part?.coveredPartIds)) {
+    cvController.replyToMessage = MessageReplyContext(
+      message,
+      partIndex,
+      attachmentGuid: attachmentGuid,
+    );
+    return false;
+  }
+
+  if (message.threadOriginatorGuid != null) {
+    final root = resolveRootReplyTarget(message, message.normalizedThreadPart, service: service);
+    final rootGuid = root.guid;
+    final rootMsg = root.message ??
+        (rootGuid != null
+            ? (service.struct.getThreadOriginator(rootGuid) ??
+                service.struct.getMessage(rootGuid) ??
+                _safeFindMessageByGuid(rootGuid))
+            : null);
+    if (rootMsg != null) {
+      final mwc = (rootMsg.guid != null ? service.getMessageStateIfExists(rootMsg.guid!) : null) ??
+          service.getOrCreateState(rootMsg);
+      final originatorPart = mwc.partById(root.part);
+      if (originatorPart != null) {
+        showReplyThread(
+          context,
+          mwc.message,
+          originatorPart,
+          service,
+          cvController,
+          autoFocusComposer: autoFocusComposer,
+        );
+        return true;
+      }
+    }
+  }
+
+  _showReplyThreadForPart(
+    context,
+    message,
+    partIndex,
+    service,
+    cvController,
+    part: part,
+    autoFocusComposer: autoFocusComposer,
+  );
+  return true;
+}
+
+void showReplyThread(
+  BuildContext context,
+  Message message,
+  MessagePart part,
+  MessagesService service,
+  ConversationViewController cvController, {
+  bool autoFocusComposer = false,
+}) {
+  _showReplyThreadForPart(
+    context,
+    message,
+    part.part,
+    service,
+    cvController,
+    part: part,
+    autoFocusComposer: autoFocusComposer,
+  );
+}
+
+void _showReplyThreadForPart(
+  BuildContext context,
+  Message message,
+  int partIndex,
+  MessagesService service,
+  ConversationViewController cvController, {
+  MessagePart? part,
+  bool autoFocusComposer = false,
+}) {
+  final root = resolveRootReplyTarget(message, part?.part ?? partIndex, service: service);
   final originatorGuid = root.guid;
   final originatorPart = root.part;
-  final partIds = message.threadOriginatorGuid != null ? <int>{originatorPart} : part.coveredPartIds.toSet();
+  final partIds = message.threadOriginatorGuid != null
+      ? <int>{originatorPart}
+      : (part != null && part.coveredPartIds.isNotEmpty ? part.coveredPartIds.toSet() : <int>{partIndex});
   final initialMessages = collectThreadMessages(message, partIds, service);
   _buildThreadView(
     initialMessages,
@@ -170,6 +284,7 @@ void showReplyThread(BuildContext context, Message message, MessagePart part, Me
     partIds: partIds,
     service: service,
     anchorMessage: message,
+    autoFocusComposer: autoFocusComposer,
   );
 }
 
@@ -199,6 +314,7 @@ void _buildThreadView(
   Set<int> partIds = const <int>{},
   MessagesService? service,
   Message? anchorMessage,
+  bool autoFocusComposer = false,
 }) {
   // Capture the conversation's theme before pushing the route — if adaptive
   // theming is active, context.theme is already the per-chat theme.
@@ -237,6 +353,7 @@ void _buildThreadView(
                   partIds: partIds,
                   service: service,
                   anchorMessage: anchorMessage,
+                  autoFocusComposer: autoFocusComposer,
                 ),
               ),
             ),
@@ -262,6 +379,7 @@ class _ReplyThreadView extends StatefulWidget {
     this.partIds = const <int>{},
     this.service,
     this.anchorMessage,
+    this.autoFocusComposer = false,
   });
 
   final List<Message> initialMessages;
@@ -271,6 +389,7 @@ class _ReplyThreadView extends StatefulWidget {
   final Set<int> partIds;
   final MessagesService? service;
   final Message? anchorMessage;
+  final bool autoFocusComposer;
 
   @override
   State<_ReplyThreadView> createState() => _ReplyThreadViewState();
@@ -291,7 +410,12 @@ class _ReplyThreadViewState extends State<_ReplyThreadView> {
     super.initState();
     _lastRenderedCount = widget.initialMessages.length;
     _textController.addListener(_onTextChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom(jump: true));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollToBottom(jump: true);
+      if (widget.autoFocusComposer && _isInteractiveThread && mounted) {
+        _focusNode.requestFocus();
+      }
+    });
   }
 
   @override
@@ -590,49 +714,46 @@ class _ReplyThreadViewState extends State<_ReplyThreadView> {
                       ? Border.all(color: theme.colorScheme.outlineVariant.withValues(alpha: 0.65), width: 1)
                       : null,
                 ),
-                child: Focus(
-                  skipTraversal: true,
-                  onKeyEvent: (node, event) {
-                    if ((kIsWeb || kIsDesktop) &&
-                        event is KeyDownEvent &&
-                        (event.logicalKey == LogicalKeyboardKey.enter ||
-                            event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
-                      final hw = HardwareKeyboard.instance;
-                      if (!hw.isShiftPressed && !hw.isControlPressed && !hw.isMetaPressed && !hw.isAltPressed) {
+                child: Obx(() {
+                  final sendOnSubmit = !kIsWeb && !kIsDesktop && SettingsSvc.settings.sendWithReturn.value;
+                  return Focus(
+                    skipTraversal: true,
+                    onKeyEvent: (node, event) {
+                      if (KeyboardShortcutHandler.isSendKeyEvent(event)) {
                         _sendReply();
                         return KeyEventResult.handled;
                       }
-                    }
-                    return KeyEventResult.ignored;
-                  },
-                  child: TextField(
-                    controller: _textController,
-                    focusNode: _focusNode,
-                    minLines: 1,
-                    maxLines: 4,
-                    keyboardType: TextInputType.multiline,
-                    textCapitalization: TextCapitalization.sentences,
-                    textInputAction: (kIsWeb || kIsDesktop) ? TextInputAction.newline : TextInputAction.send,
-                    textAlignVertical: TextAlignVertical.center,
-                    onSubmitted: (kIsWeb || kIsDesktop) ? null : (_) => _sendReply(),
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      height: 1.25,
-                      leadingDistribution: TextLeadingDistribution.even,
-                      color: theme.colorScheme.onSurface,
-                    ),
-                    decoration: InputDecoration(
-                      hintText: isIOS ? 'Reply in thread...' : 'Reply...',
-                      hintStyle: theme.textTheme.bodyMedium?.copyWith(
+                      return KeyEventResult.ignored;
+                    },
+                    child: TextField(
+                      controller: _textController,
+                      focusNode: _focusNode,
+                      minLines: 1,
+                      maxLines: 4,
+                      keyboardType: TextInputType.multiline,
+                      textCapitalization: TextCapitalization.sentences,
+                      textInputAction: KeyboardShortcutHandler.textInputAction(),
+                      textAlignVertical: TextAlignVertical.center,
+                      onSubmitted: sendOnSubmit ? (_) => _sendReply() : null,
+                      style: theme.textTheme.bodyMedium?.copyWith(
                         height: 1.25,
                         leadingDistribution: TextLeadingDistribution.even,
-                        color: theme.colorScheme.onSurfaceVariant,
+                        color: theme.colorScheme.onSurface,
                       ),
-                      isDense: true,
-                      border: InputBorder.none,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      decoration: InputDecoration(
+                        hintText: isIOS ? 'Reply in thread...' : 'Reply...',
+                        hintStyle: theme.textTheme.bodyMedium?.copyWith(
+                          height: 1.25,
+                          leadingDistribution: TextLeadingDistribution.even,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                        isDense: true,
+                        border: InputBorder.none,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      ),
                     ),
-                  ),
-                ),
+                  );
+                }),
               ),
             ),
             const SizedBox(width: 8),

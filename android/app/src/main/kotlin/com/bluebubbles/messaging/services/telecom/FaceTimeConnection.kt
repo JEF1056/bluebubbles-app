@@ -550,7 +550,17 @@ class FaceTimeConnection(
     }
 
     override fun onAnswer() {
-        if (state == STATE_ACTIVE || isDisconnected) return
+        if (isDisconnected) return
+        if (state == STATE_ACTIVE) {
+            if (!answeredFromWatch && WearSyncManager.isWatchAnsweredCall(callUuid)) {
+                answeredFromWatch = true
+                WearSyncManager.refreshWatchNodeNamesAsync(context)
+                routeAudioToWatchIfAvailable()
+            }
+            // Idempotent when webRtcClient is already running; recovers if an active call lost its bridge.
+            startAudioBridge(answerCall = true)
+            return
+        }
         mainHandler.removeCallbacks(ringingTimeoutRunnable)
         CallTonePlayer.stopIncomingRing(callUuid)
         PersistentLog.d(context, TAG, "onAnswer for $callUuid")

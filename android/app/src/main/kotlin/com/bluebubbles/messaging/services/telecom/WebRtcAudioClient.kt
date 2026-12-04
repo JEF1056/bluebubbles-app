@@ -577,6 +577,35 @@ class WebRtcAudioClient(
             }
             return fetchFromConnectedSocket() ?: listOf(IceServerSpec(listOf(DEFAULT_STUN_URL)))
         }
+
+        internal fun <T> buildReconnectReplayBatch(
+            isReconnect: Boolean,
+            remoteDescriptionSet: Boolean,
+            sentOffer: T?,
+            sentIce: List<T>,
+            pending: List<Pair<String, T>>
+        ): List<Pair<String, T>> {
+            if (!isReconnect || remoteDescriptionSet || sentOffer == null) {
+                return pending
+            }
+            val offerToSend = pending.lastOrNull { it.first == "ft-bridge-offer" }?.second ?: sentOffer
+            val batch = ArrayList<Pair<String, T>>(1 + sentIce.size + pending.size)
+            batch.add("ft-bridge-offer" to offerToSend)
+            for (ice in sentIce) {
+                batch.add("ft-bridge-ice" to ice)
+            }
+            for (item in pending) {
+                if (item.first == "ft-bridge-ice") {
+                    batch.add(item)
+                }
+            }
+            for (item in pending) {
+                if (item.first != "ft-bridge-offer" && item.first != "ft-bridge-ice") {
+                    batch.add(item)
+                }
+            }
+            return batch
+        }
     }
 
     private val lock = Any()
@@ -729,6 +758,9 @@ class WebRtcAudioClient(
     }
     private val pendingRemoteIce = mutableListOf<IceCandidate>()
     private val pendingOutboundEvents = mutableListOf<Pair<String, JSONObject>>()
+    private var hasConnectedOnce = false
+    private var sentOfferPayload: JSONObject? = null
+    private val sentLocalIcePayloads = mutableListOf<JSONObject>()
 
     private var socket: Socket? = null
     private var ownsSocket = false
@@ -868,6 +900,16 @@ class WebRtcAudioClient(
         if (payload.optString("callUuid") != callUuid) return@Listener
         PersistentLog.d(context, TAG, "Received ft-bridge-hangup for $callUuid")
         onRemoteHangup()
+    }
+
+    private val onBridgeErrorListener = Emitter.Listener { args ->
+        val payload = parsePayload(args.getOrNull(0)) ?: return@Listener
+        val eventUuid = payload.optString("callUuid")
+        if (eventUuid.isNotEmpty() && eventUuid != callUuid) return@Listener
+        val err = payload.optString("error").ifBlank { "Bridge signaling error" }
+        PersistentLog.e(context, TAG, "Received ft-bridge-error for $callUuid: $err")
+        onError(err)
+        stopAsync(sendHangup = false)
     }
 
     fun start() {
@@ -1407,6 +1449,9 @@ class WebRtcAudioClient(
         val shouldDisconnectSocket: Boolean
         synchronized(socketLock) {
             pendingOutboundEvents.clear()
+            hasConnectedOnce = false
+            sentOfferPayload = null
+            sentLocalIcePayloads.clear()
             socketToClean = socket
             shouldDisconnectSocket = ownsSocket
             socket = null
@@ -1478,6 +1523,7 @@ class WebRtcAudioClient(
             s.off("ft-bridge-answer", onAnswerListener)
             s.off("ft-bridge-ice", onIceListener)
             s.off("ft-bridge-hangup", onHangupListener)
+            s.off("ft-bridge-error", onBridgeErrorListener)
             if (shouldDisconnectSocket) {
                 try {
                     s.disconnect()
@@ -1576,39 +1622,30 @@ class WebRtcAudioClient(
     }
 
     private fun setupSocket() {
-        val existing = SocketIOForegroundService.activeSocket
-        if (existing != null && existing.connected()) {
-            synchronized(socketLock) {
-                socket = existing
-                ownsSocket = false
-                connectLatch = CountDownLatch(0)
-            }
-            existing.on(Socket.EVENT_CONNECT, onConnectListener)
-            existing.on("ft-bridge-answer", onAnswerListener)
-            existing.on("ft-bridge-ice", onIceListener)
-            existing.on("ft-bridge-hangup", onHangupListener)
-        } else {
-            val settings = SettingsHelper(context)
-            val serverUrl = settings.serverAddress.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("Server URL is not configured")
-            val authKey = settings.guidAuthKey
-            URI(serverUrl)
+        // Always use a dedicated, owned socket: SocketIOForegroundService.activeSocket is
+        // torn down as soon as MainActivity resumes (keepAppAlive), which would strand
+        // queued ft-bridge-offer events on a permanently closed socket.
+        val settings = SettingsHelper(context)
+        val serverUrl = settings.serverAddress.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Server URL is not configured")
+        val authKey = settings.guidAuthKey
+        URI(serverUrl)
 
-            val opts = buildFallbackSocketOptions(authKey, settings.getAllHeaders())
-            val newSocket = IO.socket(serverUrl, opts)
-            synchronized(socketLock) {
-                connectLatch = CountDownLatch(1)
-                socket = newSocket
-                ownsSocket = true
-            }
-            // Attach connect/signaling listeners before connect() so an immediate connect cannot race past them.
-            newSocket.on(Socket.EVENT_CONNECT_ERROR, onConnectErrorListener)
-            newSocket.on(Socket.EVENT_CONNECT, onConnectListener)
-            newSocket.on("ft-bridge-answer", onAnswerListener)
-            newSocket.on("ft-bridge-ice", onIceListener)
-            newSocket.on("ft-bridge-hangup", onHangupListener)
-            newSocket.connect()
+        val opts = buildFallbackSocketOptions(authKey, settings.getAllHeaders())
+        val newSocket = IO.socket(serverUrl, opts)
+        synchronized(socketLock) {
+            connectLatch = CountDownLatch(1)
+            socket = newSocket
+            ownsSocket = true
         }
+        // Attach connect/signaling listeners before connect() so an immediate connect cannot race past them.
+        newSocket.on(Socket.EVENT_CONNECT_ERROR, onConnectErrorListener)
+        newSocket.on(Socket.EVENT_CONNECT, onConnectListener)
+        newSocket.on("ft-bridge-answer", onAnswerListener)
+        newSocket.on("ft-bridge-ice", onIceListener)
+        newSocket.on("ft-bridge-hangup", onHangupListener)
+        newSocket.on("ft-bridge-error", onBridgeErrorListener)
+        newSocket.connect()
     }
 
     private fun setupPeerConnection(iceSpecs: List<IceServerSpec>) {
@@ -1673,11 +1710,17 @@ class WebRtcAudioClient(
             .setAudioDeviceModule(adm)
 
         if (wantVideo) {
-            val egl = EglBase.create()
-            eglBase = egl
-            factoryBuilder
-                .setVideoDecoderFactory(buildVideoDecoderFactory(egl))
-                .setVideoEncoderFactory(buildVideoEncoderFactory(egl))
+            try {
+                val egl = EglBase.create()
+                eglBase = egl
+                factoryBuilder
+                    .setVideoDecoderFactory(buildVideoDecoderFactory(egl))
+                    .setVideoEncoderFactory(buildVideoEncoderFactory(egl))
+            } catch (t: Throwable) {
+                PersistentLog.w(context, TAG, "EGL video setup failed for $callUuid; falling back to audio-only: ${t.message}")
+                try { eglBase?.release() } catch (_: Exception) {}
+                eglBase = null
+            }
         }
 
         val pcFactory = factoryBuilder.createPeerConnectionFactory()
@@ -1793,7 +1836,7 @@ class WebRtcAudioClient(
         mainHandler.removeCallbacks(statsSupervisorRunnable)
         mainHandler.postDelayed(statsSupervisorRunnable, 2_000L)
 
-        if (wantVideo) {
+        if (wantVideo && eglBase != null) {
             val localTrack = setupLocalVideoTrack(pcFactory)
             if (localTrack != null) {
                 val transceiver = pc.addTransceiver(
@@ -1873,6 +1916,11 @@ class WebRtcAudioClient(
             captureFps = fps
 
             val helper = SurfaceTextureHelper.create("bb-cam", egl.eglBaseContext)
+            if (helper == null) {
+                PersistentLog.w(context, TAG, "SurfaceTextureHelper.create returned null for $callUuid; falling back to downlink-only")
+                disposeLocalVideoHandles(detachLocalVideoFieldsLocked())
+                return null
+            }
             surfaceTextureHelper = helper
 
             val source = pcFactory.createVideoSource(capturer.isScreencast)
@@ -2059,7 +2107,7 @@ class WebRtcAudioClient(
         val prevSurface: Surface?
         val prevEntry: TextureRegistry.SurfaceTextureEntry?
         synchronized(lock) {
-            if (stopped) return null
+            if (stopped || eglBase !== egl) return null
             prevTrack = localVideoTrack
             prevRenderer = localSurfaceEglRenderer
             prevSurface = localVideoSurface
@@ -2079,12 +2127,18 @@ class WebRtcAudioClient(
         try { prevSurface?.release() } catch (_: Exception) {}
         releaseTextureEntry(prevEntry)
 
-        val entry = createNonZeroSurfaceTexture(registry)
-        val surfaceTexture = entry.surfaceTexture()
-        val surface = Surface(surfaceTexture)
-        val renderer = SurfaceEglRenderer("WebRtcLocalVideo-$callUuid")
+        var entry: TextureRegistry.SurfaceTextureEntry? = null
+        var surface: Surface? = null
+        var renderer: SurfaceEglRenderer? = null
         try {
-            renderer.init(egl.eglBaseContext, object : RendererCommon.RendererEvents {
+            val createdEntry = createNonZeroSurfaceTexture(registry)
+            entry = createdEntry
+            val surfaceTexture = createdEntry.surfaceTexture()
+            val createdSurface = Surface(surfaceTexture)
+            surface = createdSurface
+            val createdRenderer = SurfaceEglRenderer("WebRtcLocalVideo-$callUuid")
+            renderer = createdRenderer
+            createdRenderer.init(egl.eglBaseContext, object : RendererCommon.RendererEvents {
                 override fun onFirstFrameRendered() {}
                 override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) {
                     if (videoWidth > 0 && videoHeight > 0) {
@@ -2094,19 +2148,23 @@ class WebRtcAudioClient(
                             val canFlip: Boolean
                             val isFront: Boolean
                             synchronized(lock) {
-                                if (stopped || localSurfaceTextureEntry !== entry) return@post
+                                if (stopped || localSurfaceTextureEntry !== createdEntry) return@post
                                 localVideoWidth = effectiveWidth
                                 localVideoHeight = effectiveHeight
                                 enabled = cameraEnabled
                                 canFlip = cameraCount >= 2
                                 isFront = frontCamera
                             }
-                            surfaceTexture.setDefaultBufferSize(effectiveWidth, effectiveHeight)
+                            try {
+                                surfaceTexture.setDefaultBufferSize(effectiveWidth, effectiveHeight)
+                            } catch (_: Exception) {
+                                return@post
+                            }
                             MethodCallHandler.invokeMethod(
                                 "facetime-call-state",
                                 buildLocalVideoTexturePayload(
                                     callUuid = callUuid,
-                                    textureId = entry.id(),
+                                    textureId = createdEntry.id(),
                                     width = effectiveWidth,
                                     height = effectiveHeight,
                                     cameraEnabled = enabled,
@@ -2118,15 +2176,19 @@ class WebRtcAudioClient(
                     }
                 }
             }, EglBase.CONFIG_PLAIN, GlRectDrawer())
-            renderer.createEglSurface(surface)
-            track.addSink(renderer)
-        } catch (e: Exception) {
-            PersistentLog.w(context, TAG, "attachLocalVideoTrackOnMain failed for $callUuid: ${e.message}")
-            try { renderer.release() } catch (_: Exception) {}
-            try { surface.release() } catch (_: Exception) {}
+            createdRenderer.createEglSurface(createdSurface)
+            track.addSink(createdRenderer)
+        } catch (t: Throwable) {
+            PersistentLog.w(context, TAG, "attachLocalVideoTrackOnMain failed for $callUuid: ${t.message}")
+            try { renderer?.release() } catch (_: Throwable) {}
+            try { surface?.release() } catch (_: Throwable) {}
             releaseTextureEntry(entry)
             return null
         }
+
+        val finalEntry = entry
+        val finalSurface = surface
+        val finalRenderer = renderer
 
         val enabled: Boolean
         val canFlip: Boolean
@@ -2138,10 +2200,10 @@ class WebRtcAudioClient(
                 isFront = true
                 false
             } else {
-                localSurfaceTextureEntry = entry
+                localSurfaceTextureEntry = finalEntry
                 localAttachedRegistry = registry
-                localVideoSurface = surface
-                localSurfaceEglRenderer = renderer
+                localVideoSurface = finalSurface
+                localSurfaceEglRenderer = finalRenderer
                 enabled = cameraEnabled
                 canFlip = cameraCount >= 2
                 isFront = frontCamera
@@ -2149,14 +2211,14 @@ class WebRtcAudioClient(
             }
         }
         if (!committed) {
-            try { track.removeSink(renderer) } catch (_: Exception) {}
-            try { renderer.release() } catch (_: Exception) {}
-            try { surface.release() } catch (_: Exception) {}
-            releaseTextureEntry(entry)
+            try { track.removeSink(finalRenderer) } catch (_: Exception) {}
+            try { finalRenderer.release() } catch (_: Exception) {}
+            try { finalSurface.release() } catch (_: Exception) {}
+            releaseTextureEntry(finalEntry)
             return null
         }
 
-        val textureId = entry.id()
+        val textureId = finalEntry.id()
         onLocalVideoTexture(textureId)
         MethodCallHandler.invokeMethod(
             "facetime-call-state",
@@ -2228,7 +2290,7 @@ class WebRtcAudioClient(
         val prevSurface: Surface?
         val prevEntry: TextureRegistry.SurfaceTextureEntry?
         synchronized(lock) {
-            if (stopped) return null
+            if (stopped || eglBase !== egl) return null
             prevTrack = remoteVideoTrack
             prevRenderer = surfaceEglRenderer
             prevSurface = videoSurface
@@ -2248,31 +2310,41 @@ class WebRtcAudioClient(
         try { prevSurface?.release() } catch (_: Exception) {}
         releaseTextureEntry(prevEntry)
 
-        val entry = createNonZeroSurfaceTexture(registry)
-        val surfaceTexture = entry.surfaceTexture()
-        val surface = Surface(surfaceTexture)
-        val renderer = SurfaceEglRenderer("WebRtcRemoteVideo-$callUuid")
+        var entry: TextureRegistry.SurfaceTextureEntry? = null
+        var surface: Surface? = null
+        var renderer: SurfaceEglRenderer? = null
         try {
-            renderer.init(egl.eglBaseContext, object : RendererCommon.RendererEvents {
+            val createdEntry = createNonZeroSurfaceTexture(registry)
+            entry = createdEntry
+            val surfaceTexture = createdEntry.surfaceTexture()
+            val createdSurface = Surface(surfaceTexture)
+            surface = createdSurface
+            val createdRenderer = SurfaceEglRenderer("WebRtcRemoteVideo-$callUuid")
+            renderer = createdRenderer
+            createdRenderer.init(egl.eglBaseContext, object : RendererCommon.RendererEvents {
                 override fun onFirstFrameRendered() {}
                 override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) {
                     if (videoWidth > 0 && videoHeight > 0) {
                         val (effectiveWidth, effectiveHeight) = rotatedFrameSize(videoWidth, videoHeight, rotation)
                         mainHandler.post {
                             val active = synchronized(lock) {
-                                if (stopped || surfaceTextureEntry !== entry) return@synchronized false
+                                if (stopped || surfaceTextureEntry !== createdEntry) return@synchronized false
                                 remoteVideoWidth = effectiveWidth
                                 remoteVideoHeight = effectiveHeight
                                 true
                             }
                             if (!active) return@post
-                            surfaceTexture.setDefaultBufferSize(effectiveWidth, effectiveHeight)
+                            try {
+                                surfaceTexture.setDefaultBufferSize(effectiveWidth, effectiveHeight)
+                            } catch (_: Exception) {
+                                return@post
+                            }
                             MethodCallHandler.invokeMethod(
                                 "facetime-call-state",
                                 mapOf(
                                     "phase" to "video-texture",
                                     "call_uuid" to callUuid,
-                                    "texture_id" to entry.id(),
+                                    "texture_id" to createdEntry.id(),
                                     "width" to effectiveWidth,
                                     "height" to effectiveHeight
                                 )
@@ -2281,37 +2353,41 @@ class WebRtcAudioClient(
                     }
                 }
             }, EglBase.CONFIG_PLAIN, GlRectDrawer())
-            renderer.createEglSurface(surface)
+            createdRenderer.createEglSurface(createdSurface)
             try { track.setEnabled(true) } catch (_: IllegalStateException) {}
-            track.addSink(renderer)
-        } catch (e: Exception) {
-            PersistentLog.w(context, TAG, "attachRemoteVideoTrackOnMain failed for $callUuid: ${e.message}")
-            try { renderer.release() } catch (_: Exception) {}
-            try { surface.release() } catch (_: Exception) {}
+            track.addSink(createdRenderer)
+        } catch (t: Throwable) {
+            PersistentLog.w(context, TAG, "attachRemoteVideoTrackOnMain failed for $callUuid: ${t.message}")
+            try { renderer?.release() } catch (_: Throwable) {}
+            try { surface?.release() } catch (_: Throwable) {}
             releaseTextureEntry(entry)
             return null
         }
+
+        val finalEntry = entry
+        val finalSurface = surface
+        val finalRenderer = renderer
 
         val committed = synchronized(lock) {
             if (stopped || remoteVideoTrack !== track) {
                 false
             } else {
-                surfaceTextureEntry = entry
+                surfaceTextureEntry = finalEntry
                 remoteAttachedRegistry = registry
-                videoSurface = surface
-                surfaceEglRenderer = renderer
+                videoSurface = finalSurface
+                surfaceEglRenderer = finalRenderer
                 true
             }
         }
         if (!committed) {
-            try { track.removeSink(renderer) } catch (_: Exception) {}
-            try { renderer.release() } catch (_: Exception) {}
-            try { surface.release() } catch (_: Exception) {}
-            releaseTextureEntry(entry)
+            try { track.removeSink(finalRenderer) } catch (_: Exception) {}
+            try { finalRenderer.release() } catch (_: Exception) {}
+            try { finalSurface.release() } catch (_: Exception) {}
+            releaseTextureEntry(finalEntry)
             return null
         }
 
-        val textureId = entry.id()
+        val textureId = finalEntry.id()
         onRemoteVideoTexture(textureId)
         MethodCallHandler.invokeMethod(
             "facetime-call-state",
@@ -2498,6 +2574,10 @@ class WebRtcAudioClient(
                     queued = pendingRemoteIce.toList()
                     pendingRemoteIce.clear()
                 }
+                synchronized(socketLock) {
+                    sentOfferPayload = null
+                    sentLocalIcePayloads.clear()
+                }
                 try {
                     queued.forEach { activePc.addIceCandidate(it) }
                 } catch (_: Exception) {}
@@ -2541,11 +2621,21 @@ class WebRtcAudioClient(
         } catch (_: Exception) {}
     }
 
+    private fun recordPreAnswerOutboundLocked(event: String, payload: JSONObject) {
+        when (event) {
+            "ft-bridge-offer" -> sentOfferPayload = payload
+            "ft-bridge-ice" -> sentLocalIcePayloads.add(payload)
+        }
+    }
+
     private fun emitEvent(event: String, payload: JSONObject) {
         val activeSock = synchronized(socketLock) {
             if (stopped) return
             val s = socket
             if (s != null && s.connected()) {
+                if (!remoteDescriptionSet) {
+                    recordPreAnswerOutboundLocked(event, payload)
+                }
                 s
             } else {
                 pendingOutboundEvents.add(event to payload)
@@ -2558,12 +2648,40 @@ class WebRtcAudioClient(
     private fun flushPendingOutbound() {
         val toFlush: List<Pair<String, JSONObject>>
         val activeSock: Socket
+        var replayedOffer = false
+        var replayedIceCount = 0
         synchronized(socketLock) {
             val s = socket
             if (stopped || s == null || !s.connected()) return
             activeSock = s
-            toFlush = pendingOutboundEvents.toList()
+            val isReconnect = hasConnectedOnce
+            hasConnectedOnce = true
+            val pendingSnapshot = pendingOutboundEvents.toList()
             pendingOutboundEvents.clear()
+            val answerReceived = remoteDescriptionSet
+            val priorOffer = sentOfferPayload
+            val priorIceCount = sentLocalIcePayloads.size
+            toFlush = buildReconnectReplayBatch(
+                isReconnect = isReconnect,
+                remoteDescriptionSet = answerReceived,
+                sentOffer = priorOffer,
+                sentIce = sentLocalIcePayloads,
+                pending = pendingSnapshot
+            )
+            if (!answerReceived) {
+                replayedOffer = isReconnect && priorOffer != null
+                replayedIceCount = if (replayedOffer) priorIceCount else 0
+                for ((event, payload) in pendingSnapshot) {
+                    recordPreAnswerOutboundLocked(event, payload)
+                }
+            }
+        }
+        if (replayedOffer) {
+            PersistentLog.w(
+                context,
+                TAG,
+                "Reconnected before ft-bridge-answer for $callUuid; replaying ft-bridge-offer and $replayedIceCount ICE candidate(s)"
+            )
         }
         toFlush.forEach { (event, payload) -> activeSock.emit(event, payload) }
     }

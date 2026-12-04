@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/attachment/attachment_holder.dart';
@@ -10,6 +9,8 @@ import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/misc/b
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/misc/tail_clipper.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reply/reply_bubble.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reply/reply_line_painter.dart';
+import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reply/reply_thread_popup.dart';
+import 'package:bluebubbles/app/layouts/conversation_view/widgets/text_field/handlers/keyboard_shortcut_handler.dart';
 import 'package:bluebubbles/app/state/chat_state_scope.dart';
 import 'package:bluebubbles/app/state/message_state_scope.dart';
 import 'package:bluebubbles/database/models.dart';
@@ -18,7 +19,9 @@ import 'package:bluebubbles/services/backend/settings/actions/shared_preferences
 import 'package:bluebubbles/services/backend/settings/actions/shared_preferences_theme_actions.dart';
 import 'package:bluebubbles/services/services.dart';
 import 'package:bluebubbles/utils/logger/logger.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:get_it/get_it.dart';
@@ -652,6 +655,181 @@ void main() {
         Get.delete<ConversationViewController>(tag: chat.guid, force: true);
         Get.delete<MessagesService>(tag: chat.guid, force: true);
       }
+    });
+  });
+
+  group('Thread composer Enter equivalence and reply-in-thread routing', () {
+    test('KeyboardShortcutHandler matches main chat bar Enter rules for desktop/web and mobile', () {
+      const enterDown = KeyDownEvent(
+        physicalKey: PhysicalKeyboardKey.enter,
+        logicalKey: LogicalKeyboardKey.enter,
+        timeStamp: Duration.zero,
+      );
+      const numpadEnterDown = KeyDownEvent(
+        physicalKey: PhysicalKeyboardKey.numpadEnter,
+        logicalKey: LogicalKeyboardKey.numpadEnter,
+        timeStamp: Duration.zero,
+      );
+      const enterUp = KeyUpEvent(
+        physicalKey: PhysicalKeyboardKey.enter,
+        logicalKey: LogicalKeyboardKey.enter,
+        timeStamp: Duration.zero,
+      );
+
+      // Desktop / Web: Enter and numpadEnter send unless Shift or Alt is held
+      expect(KeyboardShortcutHandler.textInputAction(isDesktopOrWeb: true, sendWithReturn: true),
+          TextInputAction.newline);
+      expect(KeyboardShortcutHandler.isSendKeyEvent(enterDown, isDesktopOrWeb: true, isShiftPressed: false, isAltPressed: false), isTrue);
+      expect(KeyboardShortcutHandler.isSendKeyEvent(numpadEnterDown, isDesktopOrWeb: true, isShiftPressed: false, isAltPressed: false), isTrue);
+      expect(KeyboardShortcutHandler.isSendKeyEvent(enterDown, isDesktopOrWeb: true, isShiftPressed: true, isAltPressed: false), isFalse);
+      expect(KeyboardShortcutHandler.isSendKeyEvent(enterDown, isDesktopOrWeb: true, isShiftPressed: false, isAltPressed: true), isFalse);
+      expect(KeyboardShortcutHandler.isSendKeyEvent(enterUp, isDesktopOrWeb: true, isShiftPressed: false, isAltPressed: false), isFalse);
+
+      // Mobile: follows sendWithReturn setting
+      expect(KeyboardShortcutHandler.textInputAction(isDesktopOrWeb: false, sendWithReturn: false),
+          TextInputAction.newline);
+      expect(KeyboardShortcutHandler.textInputAction(isDesktopOrWeb: false, sendWithReturn: true),
+          TextInputAction.send);
+      expect(KeyboardShortcutHandler.isSendKeyEvent(enterDown, isDesktopOrWeb: false, sendWithReturn: false), isFalse);
+      expect(KeyboardShortcutHandler.isSendKeyEvent(enterDown, isDesktopOrWeb: false, sendWithReturn: true), isTrue);
+    });
+
+    testWidgets('Thread composer respects sendWithReturn on Android just like main chat bar', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      SettingsSvc.settings.sendWithReturn.value = false;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        SettingsSvc.settings.sendWithReturn.value = false;
+      });
+
+      final chat = Chat(guid: 'iMessage;-;thread-enter-mobile', chatIdentifier: 'tem');
+      final service = ensureMessagesSvc(chat.guid);
+      final cvController = ConversationViewController(chat);
+      Get.put<ConversationViewController>(cvController, tag: chat.guid);
+      addTearDown(() {
+        Get.delete<ConversationViewController>(tag: chat.guid, force: true);
+        Get.delete<MessagesService>(tag: chat.guid, force: true);
+      });
+
+      final t0 = DateTime(2026, 11, 18, 16, 0, 0);
+      final orig = _msg(guid: 'orig-enter', text: 'Originator', createdAt: t0, isFromMe: true);
+      final reply = _msg(
+        guid: 'reply-enter',
+        text: 'Reply',
+        createdAt: t0.add(const Duration(seconds: 10)),
+        isFromMe: false,
+        threadOriginatorGuid: 'orig-enter',
+        threadOriginatorPart: '0:0:0',
+      );
+      service.struct.addMessages([orig, reply]);
+
+      await tester.pumpWidget(
+        _wrapApp(
+          chat: chat,
+          skin: Skins.Material,
+          child: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => triggerReplyOrOpenThread(context, reply, 0, service, cvController),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+
+      var tf = tester.widget<TextField>(find.byType(TextField));
+      expect(tf.textInputAction, TextInputAction.newline);
+      expect(tf.onSubmitted, isNull);
+
+      SettingsSvc.settings.sendWithReturn.value = true;
+      await tester.pump();
+
+      tf = tester.widget<TextField>(find.byType(TextField));
+      expect(tf.textInputAction, TextInputAction.send);
+      expect(tf.onSubmitted, isNotNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    testWidgets('triggerReplyOrOpenThread expands chat bar for standalone message and opens thread UI for threaded messages',
+        (tester) async {
+      final chat = Chat(guid: 'iMessage;-;thread-route', chatIdentifier: 'tr');
+      final service = ensureMessagesSvc(chat.guid);
+      final cvController = ConversationViewController(chat);
+      Get.put<ConversationViewController>(cvController, tag: chat.guid);
+      addTearDown(() {
+        Get.delete<ConversationViewController>(tag: chat.guid, force: true);
+        Get.delete<MessagesService>(tag: chat.guid, force: true);
+      });
+
+      final t0 = DateTime(2026, 11, 18, 17, 0, 0);
+      final standalone = _msg(guid: 'standalone-1', text: 'Standalone', createdAt: t0, isFromMe: false);
+      final orig = _msg(guid: 'orig-route', text: 'Thread root', createdAt: t0, isFromMe: true);
+      final reply = _msg(
+        guid: 'reply-route',
+        text: 'Thread reply',
+        createdAt: t0.add(const Duration(minutes: 1)),
+        isFromMe: false,
+        threadOriginatorGuid: 'orig-route',
+        threadOriginatorPart: '0:0:0',
+      );
+      service.struct.addMessages([standalone, orig, reply]);
+
+      expect(isMessageInThread(standalone, 0, service), isFalse);
+      expect(isMessageInThread(orig, 0, service), isTrue);
+      expect(isMessageInThread(reply, 0, service), isTrue);
+
+      await tester.pumpWidget(
+        _wrapApp(
+          chat: chat,
+          skin: Skins.Material,
+          child: Builder(
+            builder: (context) => Column(
+              children: [
+                TextButton(
+                  onPressed: () => triggerReplyOrOpenThread(context, standalone, 0, service, cvController),
+                  child: const Text('ReplyStandalone'),
+                ),
+                TextButton(
+                  onPressed: () => triggerReplyOrOpenThread(context, reply, 0, service, cvController),
+                  child: const Text('ReplyInThread'),
+                ),
+                TextButton(
+                  onPressed: () => triggerReplyOrOpenThread(context, orig, 0, service, cvController),
+                  child: const Text('ReplyOriginator'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      // Standalone sets replyToMessage without pushing thread dialog
+      await tester.tap(find.text('ReplyStandalone'));
+      await tester.pumpAndSettle();
+      expect(cvController.replyToMessage?.message.guid, 'standalone-1');
+      expect(find.byType(TextField), findsNothing);
+
+      // Clear and test reply message -> opens thread UI, does NOT set replyToMessage
+      cvController.replyToMessage = null;
+      await tester.tap(find.text('ReplyInThread'));
+      await tester.pumpAndSettle();
+      expect(cvController.replyToMessage, isNull);
+      expect(find.text('1 Reply'), findsOneWidget);
+      expect(find.byType(TextField), findsOneWidget);
+
+      // Close thread modal via close icon and test originator with replies
+      await tester.tap(find.byTooltip('Close thread'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ReplyOriginator'));
+      await tester.pumpAndSettle();
+      expect(cvController.replyToMessage, isNull);
+      expect(find.text('1 Reply'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     });
   });
 }

@@ -1,9 +1,9 @@
 import 'package:bluebubbles/app/state/message_state_scope.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/misc/slide_to_reply.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reply/reply_bubble.dart';
+import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reply/reply_thread_popup.dart';
 import 'package:bluebubbles/helpers/helpers.dart';
-import 'package:bluebubbles/models/models.dart' show MessageReplyContext;
-import 'package:bluebubbles/services/ui/chat/conversation_view_controller.dart';
+import 'package:bluebubbles/services/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -76,9 +76,15 @@ class _SwipeToReplyWrapperState extends State<SwipeToReplyWrapper> {
 
         // Trigger reply if threshold reached
         if (widget.replyOffset.value.abs() >= SlideToReply.replyThreshold) {
-          widget.cvController.replyToMessage = MessageReplyContext(
+          final service = MessagesSvc(widget.cvController.chat.guid);
+          final part = MessageStateScope.maybeOf(context)?.partById(widget.partIndex);
+          triggerReplyOrOpenThread(
+            context,
             message,
             widget.partIndex,
+            service,
+            widget.cvController,
+            part: part,
             attachmentGuid: widget.attachmentGuid,
           );
         }

@@ -421,8 +421,16 @@ class FaceTimeConnectionService : ConnectionService() {
                     existing.callerAvatar = callerAvatar
                 }
                 if (autoAnswer) {
-                    existing.updateCallerInfo(isVideo = isVideo && !isTelephony, callerAvatar = callerAvatar)
-                    existing.answerFromHandoff()
+                    val runAnswer = {
+                        existing.updateCallerInfo(isVideo = isVideo && !isTelephony, callerAvatar = callerAvatar)
+                        existing.answerFromHandoff()
+                    }
+                    val mainLooper = android.os.Looper.getMainLooper()
+                    if (mainLooper == null || android.os.Looper.myLooper() == mainLooper) {
+                        runAnswer()
+                    } else {
+                        android.os.Handler(mainLooper).post(runAnswer)
+                    }
                 }
                 return true
             }
