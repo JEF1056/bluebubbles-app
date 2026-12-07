@@ -31,9 +31,22 @@ ConversationViewController cvc(Chat chat, {String? tag}) =>
 class ConversationViewController extends StatefulController with GetSingleTickerProviderStateMixin {
   final Chat chat;
   late final String tag;
+  final bool isThreadComposer;
+  final String? pinnedReplyGuid;
+  final int? pinnedReplyPart;
   bool fromChatCreator = false;
   bool fromSearchResult = false;
   bool autoOpened = false;
+
+  String? get effectiveReplyGuid => pinnedReplyGuid ?? replyToMessage?.message.guid;
+  int? get effectiveReplyPart => pinnedReplyGuid != null ? (pinnedReplyPart ?? 0) : replyToMessage?.partIndex;
+
+  /// Active thread modal state owned by the parent conversation controller.
+  String? openThreadRootGuid;
+  VoidCallback? focusOpenThreadComposer;
+
+  /// Optional callback invoked after [send] queues [SendData] (used by thread modals).
+  void Function(SendData data)? onAfterSend;
 
   /// The ConversationView that may delete this controller. Moving across the tablet breakpoint builds the new view
   /// before disposing the old one, and both share this controller.
@@ -41,9 +54,15 @@ class ConversationViewController extends StatefulController with GetSingleTicker
   bool addedRecentPhotoReply = false;
   final AutoScrollController scrollController = AutoScrollController();
 
-  ConversationViewController(this.chat, {String? tag_}) {
+  ConversationViewController(
+    this.chat, {
+    String? tag_,
+    this.isThreadComposer = false,
+    this.pinnedReplyGuid,
+    this.pinnedReplyPart,
+  }) {
     tag = tag_ ?? chat.guid;
-    _hadUnreadOnOpen = _computeCurrentUnread();
+    _hadUnreadOnOpen = isThreadComposer ? false : _computeCurrentUnread();
   }
 
   bool _computeCurrentUnread() =>
@@ -325,6 +344,7 @@ class ConversationViewController extends StatefulController with GetSingleTicker
   Timer? _scrollDownDebounce;
   StreamSubscription<bool>? _keyboardVisibilitySub;
   Future<void> Function(SendData)? sendFunc;
+  bool hasSendAnimation = false;
 
   /// When set, [_SendAnimationState] will auto-fire this send as soon as it
   /// registers [sendFunc] (i.e. immediately after the widget is built).
@@ -368,39 +388,41 @@ class ConversationViewController extends StatefulController with GetSingleTicker
   @override
   void onInit() {
     super.onInit();
-    _activeControllers.add(this);
-
     textController.mentionables = mentionables;
     textController.formattingAllowed = () => canFormatText;
-    _keyboardVisibilitySub = KeyboardVisibilityController().onChange.listen((bool visible) async {
-      keyboardOpen = visible;
-      if (scrollController.hasClients && scrollController.positions.length == 1) {
-        _keyboardOffset = scrollController.offset;
-      }
-    });
 
-    scrollController.addListener(() {
-      if (!scrollController.hasClients || scrollController.positions.length != 1) return;
-      if (keyboardOpen &&
-          SettingsSvc.settings.hideKeyboardOnScroll.value &&
-          scrollController.offset > _keyboardOffset + 100) {
-        focusNode.unfocus();
-        subjectFocusNode.unfocus();
-      }
+    if (!isThreadComposer) {
+      _activeControllers.add(this);
+      _keyboardVisibilitySub = KeyboardVisibilityController().onChange.listen((bool visible) async {
+        keyboardOpen = visible;
+        if (scrollController.hasClients && scrollController.positions.length == 1) {
+          _keyboardOffset = scrollController.offset;
+        }
+      });
 
-      if (showScrollDown.value && scrollController.offset >= 500) return;
-      if (!showScrollDown.value && scrollController.offset < 500) return;
+      scrollController.addListener(() {
+        if (!scrollController.hasClients || scrollController.positions.length != 1) return;
+        if (keyboardOpen &&
+            SettingsSvc.settings.hideKeyboardOnScroll.value &&
+            scrollController.offset > _keyboardOffset + 100) {
+          focusNode.unfocus();
+          subjectFocusNode.unfocus();
+        }
 
-      if (scrollController.offset >= 500 && !showScrollDown.value) {
-        showScrollDown.value = true;
-        if (_scrollDownDebounce?.isActive ?? false) _scrollDownDebounce?.cancel();
-        _scrollDownDebounce = Timer(const Duration(seconds: 3), () {
+        if (showScrollDown.value && scrollController.offset >= 500) return;
+        if (!showScrollDown.value && scrollController.offset < 500) return;
+
+        if (scrollController.offset >= 500 && !showScrollDown.value) {
+          showScrollDown.value = true;
+          if (_scrollDownDebounce?.isActive ?? false) _scrollDownDebounce?.cancel();
+          _scrollDownDebounce = Timer(const Duration(seconds: 3), () {
+            showScrollDown.value = false;
+          });
+        } else if (showScrollDown.value) {
           showScrollDown.value = false;
-        });
-      } else if (showScrollDown.value) {
-        showScrollDown.value = false;
-      }
-    });
+        }
+      });
+    }
 
     focusNode.addListener(() {
       if (focusNode.hasFocus) {
@@ -495,7 +517,20 @@ class ConversationViewController extends StatefulController with GetSingleTicker
 
   Future<void> send(SendData data) async {
     clearUnreadDivider();
-    await sendFunc?.call(data);
+    final resolvedData = (pinnedReplyGuid != null && data.replyGuid == null)
+        ? SendData(
+            attachments: data.attachments,
+            text: data.text,
+            runs: data.runs,
+            subject: data.subject,
+            replyGuid: pinnedReplyGuid,
+            replyPart: pinnedReplyPart ?? 0,
+            effectId: data.effectId,
+            isAudioMessage: data.isAudioMessage,
+          )
+        : data;
+    await sendFunc?.call(resolvedData);
+    onAfterSend?.call(resolvedData);
   }
 
   bool isSelected(String guid) {
@@ -520,7 +555,9 @@ class ConversationViewController extends StatefulController with GetSingleTicker
 
   void close() {
     updatePillRowLayout(visible: false, height: 0);
-    ChatsSvc.setAllInactiveSync();
+    if (!isThreadComposer) {
+      ChatsSvc.setAllInactiveSync();
+    }
     deleteIfCurrent();
   }
 

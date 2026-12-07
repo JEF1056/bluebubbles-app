@@ -1,15 +1,14 @@
 import 'dart:ui';
 
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/message_holder.dart';
-import 'package:bluebubbles/app/layouts/conversation_view/widgets/text_field/handlers/keyboard_shortcut_handler.dart';
+import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/send_animation.dart';
+import 'package:bluebubbles/app/layouts/conversation_view/widgets/text_field/conversation_text_field.dart';
 import 'package:bluebubbles/app/state/chat_state_scope.dart';
 import 'package:bluebubbles/app/wrappers/bb_scaffold.dart';
 import 'package:bluebubbles/helpers/helpers.dart';
 import 'package:bluebubbles/database/database.dart';
 import 'package:bluebubbles/database/models.dart';
-import 'package:bluebubbles/models/models.dart' show MessageReplyContext;
 import 'package:bluebubbles/services/services.dart';
-import 'package:bluebubbles/services/ui/chat/send_data.dart';
 import 'package:collection/collection.dart';
 import 'package:defer_pointer/defer_pointer.dart';
 import 'package:flutter/cupertino.dart';
@@ -158,12 +157,13 @@ String formatReplyCountLabel(int count) => "$count Repl${count == 1 ? 'y' : 'ies
 
 /// Returns `true` when [message] at [partIndex] already belongs to a thread
 /// (either as a reply with `threadOriginatorGuid != null` or as an originator
-/// that has replies in memory).
+/// that has replies).
 bool isMessageInThread(
   Message message,
   int partIndex,
   MessagesService service, {
   Iterable<int>? coveredPartIds,
+  bool useDb = true,
 }) {
   if (message.threadOriginatorGuid != null) return true;
   if (message.guid == null) return false;
@@ -175,13 +175,13 @@ bool isMessageInThread(
     parts,
     service,
     includeOriginator: false,
-    useDb: false,
+    useDb: useDb,
   ).isNotEmpty;
 }
 
-/// Opens the reply thread view when [message] already belongs to a thread;
-/// otherwise sets [cvController.replyToMessage] to reply inline in the chat bar.
-/// Returns `true` if the thread view was opened.
+/// Always opens the reply thread view for [message] at [partIndex] (instead of
+/// expanding the main chat bar). If the same thread modal is already open,
+/// focuses its thread composer instead of pushing a duplicate modal.
 bool triggerReplyOrOpenThread(
   BuildContext context,
   Message message,
@@ -192,19 +192,20 @@ bool triggerReplyOrOpenThread(
   String? attachmentGuid,
   bool autoFocusComposer = true,
 }) {
-  if (!isMessageInThread(message, partIndex, service, coveredPartIds: part?.coveredPartIds)) {
-    cvController.replyToMessage = MessageReplyContext(
-      message,
-      partIndex,
-      attachmentGuid: attachmentGuid,
-    );
-    return false;
+  final targetRoot = message.threadOriginatorGuid != null
+      ? resolveRootReplyTarget(message, message.normalizedThreadPart, service: service)
+      : (guid: message.guid, message: message, part: part?.part ?? partIndex);
+
+  if (cvController.openThreadRootGuid != null &&
+      targetRoot.guid != null &&
+      cvController.openThreadRootGuid == targetRoot.guid) {
+    cvController.focusOpenThreadComposer?.call();
+    return true;
   }
 
   if (message.threadOriginatorGuid != null) {
-    final root = resolveRootReplyTarget(message, message.normalizedThreadPart, service: service);
-    final rootGuid = root.guid;
-    final rootMsg = root.message ??
+    final rootGuid = targetRoot.guid;
+    final rootMsg = targetRoot.message ??
         (rootGuid != null
             ? (service.struct.getThreadOriginator(rootGuid) ??
                 service.struct.getMessage(rootGuid) ??
@@ -213,7 +214,7 @@ bool triggerReplyOrOpenThread(
     if (rootMsg != null) {
       final mwc = (rootMsg.guid != null ? service.getMessageStateIfExists(rootMsg.guid!) : null) ??
           service.getOrCreateState(rootMsg);
-      final originatorPart = mwc.partById(root.part);
+      final originatorPart = mwc.partById(targetRoot.part);
       if (originatorPart != null) {
         showReplyThread(
           context,
@@ -316,6 +317,13 @@ void _buildThreadView(
   Message? anchorMessage,
   bool autoFocusComposer = false,
 }) {
+  if (cvController.openThreadRootGuid != null &&
+      originatorGuid != null &&
+      cvController.openThreadRootGuid == originatorGuid) {
+    cvController.focusOpenThreadComposer?.call();
+    return;
+  }
+
   // Capture the conversation's theme before pushing the route — if adaptive
   // theming is active, context.theme is already the per-chat theme.
   final capturedTheme = context.theme;
@@ -397,11 +405,10 @@ class _ReplyThreadView extends StatefulWidget {
 
 class _ReplyThreadViewState extends State<_ReplyThreadView> {
   final ScrollController _scrollController = ScrollController();
-  final TextEditingController _textController = TextEditingController();
-  final FocusNode _focusNode = FocusNode();
+  final RxInt _localSendTick = 0.obs;
+  ConversationViewController? _threadController;
+  VoidCallback? _focusThreadCallback;
   int _lastRenderedCount = 0;
-  bool _hasText = false;
-  bool _sending = false;
 
   bool get _isInteractiveThread => widget.originatorGuid != null && widget.service != null;
 
@@ -409,28 +416,68 @@ class _ReplyThreadViewState extends State<_ReplyThreadView> {
   void initState() {
     super.initState();
     _lastRenderedCount = widget.initialMessages.length;
-    _textController.addListener(_onTextChanged);
+    if (_isInteractiveThread) {
+      final originatorGuid = widget.originatorGuid!;
+      final replyGuid = widget.cvController.chat.isRCS
+          ? (widget.anchorMessage?.guid ?? originatorGuid)
+          : originatorGuid;
+      final replyPart = widget.originatorPart ?? 0;
+      final tag = '${widget.cvController.chat.guid}::thread::$originatorGuid::${identityHashCode(this)}';
+      final threadController = Get.put(
+        ConversationViewController(
+          widget.cvController.chat,
+          tag_: tag,
+          isThreadComposer: true,
+          pinnedReplyGuid: replyGuid,
+          pinnedReplyPart: replyPart,
+        ),
+        tag: tag,
+      );
+      threadController.sendFunc = (data) async {
+        final parentSend = widget.cvController.sendFunc;
+        if (parentSend != null && !widget.cvController.hasSendAnimation) {
+          await parentSend(data);
+          return;
+        }
+        await SendAnimation.dispatchSend(threadController, data);
+      };
+      threadController.onAfterSend = (_) {
+        if (!mounted) return;
+        _localSendTick.value++;
+        widget.service?.triggerMessageUpdate(originatorGuid);
+        WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+      };
+      _threadController = threadController;
+
+      _focusThreadCallback = () {
+        if (mounted) {
+          _threadController?.focusNode.requestFocus();
+        }
+      };
+      widget.cvController.openThreadRootGuid = originatorGuid;
+      widget.cvController.focusOpenThreadComposer = _focusThreadCallback;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollToBottom(jump: true);
-      if (widget.autoFocusComposer && _isInteractiveThread && mounted) {
-        _focusNode.requestFocus();
-      }
     });
   }
 
   @override
   void dispose() {
-    _textController.removeListener(_onTextChanged);
+    if (identical(widget.cvController.focusOpenThreadComposer, _focusThreadCallback)) {
+      widget.cvController.openThreadRootGuid = null;
+      widget.cvController.focusOpenThreadComposer = null;
+    }
+    final threadController = _threadController;
+    _threadController = null;
     _scrollController.dispose();
-    _textController.dispose();
-    _focusNode.dispose();
     super.dispose();
-  }
-
-  void _onTextChanged() {
-    final nextHasText = _textController.text.trim().isNotEmpty;
-    if (nextHasText != _hasText) {
-      setState(() => _hasText = nextHasText);
+    if (threadController != null) {
+      threadController.onAfterSend = null;
+      threadController.deleteIfCurrent();
+      if (threadController.isClosed) {
+        threadController.disposeComposer();
+      }
     }
   }
 
@@ -452,6 +499,7 @@ class _ReplyThreadViewState extends State<_ReplyThreadView> {
     if (!_isInteractiveThread) {
       return widget.initialMessages;
     }
+    _localSendTick.value;
     final service = widget.service!;
     // Observe per-message update counters so incoming/outgoing/confirmed replies update live
     // without subscribing to the service-wide messageUpdateTrigger RxMap.
@@ -476,31 +524,22 @@ class _ReplyThreadViewState extends State<_ReplyThreadView> {
     return resolved.isEmpty ? widget.initialMessages : resolved;
   }
 
-  Future<void> _sendReply() async {
-    if (!_isInteractiveThread || _sending) return;
-    final text = _textController.text.trim();
-    if (text.isEmpty) return;
-
-    setState(() => _sending = true);
-    _textController.clear();
-    try {
-      await widget.cvController.send(
-        SendData(
-          attachments: const [],
-          text: text,
-          subject: "",
-          replyGuid: widget.originatorGuid,
-          replyPart: widget.originatorPart ?? 0,
-        ),
-      );
-      widget.service?.triggerMessageUpdate(widget.originatorGuid!);
-    } finally {
-      if (mounted) {
-        setState(() => _sending = false);
-        _focusNode.requestFocus();
-        WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
-      }
+  bool _closeOpenComposerPicker() {
+    final ctrl = _threadController;
+    if (ctrl == null) return false;
+    if (ctrl.showAttachmentPicker.value) {
+      ctrl.showAttachmentPicker.value = false;
+      return true;
     }
+    if (ctrl.showGamePicker.value) {
+      ctrl.showGamePicker.value = false;
+      return true;
+    }
+    if (ctrl.showTextFormattingPanel.value) {
+      ctrl.showTextFormattingPanel.value = false;
+      return true;
+    }
+    return false;
   }
 
   void _dismiss() {
@@ -527,64 +566,89 @@ class _ReplyThreadViewState extends State<_ReplyThreadView> {
       );
     }
 
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.escape): _dismiss,
-      },
-      child: Focus(
-        autofocus: true,
-        child: BBScaffold(
-          backgroundColor: blurDisabled ? theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.9) : Colors.transparent,
-          safeAreaTop: false,
-          safeAreaBottom: false,
-          safeAreaLeft: false,
-          safeAreaRight: false,
-          body: Stack(
-            fit: StackFit.expand,
-            children: [
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: _dismiss,
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(
-                    sigmaX: blurDisabled ? 0 : 30,
-                    sigmaY: blurDisabled ? 0 : 30,
-                  ),
-                  child: Container(
-                    color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-                  ),
-                ),
+    final scaffold = BBScaffold(
+      backgroundColor: blurDisabled ? theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.9) : Colors.transparent,
+      safeAreaTop: false,
+      safeAreaBottom: false,
+      safeAreaLeft: false,
+      safeAreaRight: false,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _dismiss,
+            child: BackdropFilter(
+              filter: ImageFilter.blur(
+                sigmaX: blurDisabled ? 0 : 30,
+                sigmaY: blurDisabled ? 0 : 30,
               ),
-              SafeArea(
-                left: false,
-                right: false,
-                child: Column(
-                  children: [
-                    if (_isInteractiveThread) constrainDesktop(_buildHeader(context, theme, isIOS)),
-                    Expanded(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: _dismiss,
-                        child: Center(
-                          child: SingleChildScrollView(
-                            controller: _scrollController,
-                            padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 5.0),
-                            child: constrainDesktop(
-                              _isInteractiveThread
-                                  ? Obx(() => _buildMessageList(context, _resolveMessages()))
-                                  : _buildMessageList(context, widget.initialMessages),
-                            ),
-                          ),
+              child: Container(
+                color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+              ),
+            ),
+          ),
+          SafeArea(
+            left: false,
+            right: false,
+            child: Column(
+              children: [
+                if (_isInteractiveThread) constrainDesktop(_buildHeader(context, theme, isIOS)),
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onTap: _dismiss,
+                    child: Center(
+                      child: SingleChildScrollView(
+                        controller: _scrollController,
+                        padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 5.0),
+                        child: constrainDesktop(
+                          _isInteractiveThread
+                              ? Obx(() => _buildMessageList(context, _resolveMessages()))
+                              : _buildMessageList(context, widget.initialMessages),
                         ),
                       ),
                     ),
-                    if (_isInteractiveThread) constrainDesktop(_buildComposer(context, theme, isIOS)),
-                  ],
+                  ),
                 ),
-              ),
-            ],
+                if (_isInteractiveThread && _threadController != null)
+                  constrainDesktop(_buildComposer(context)),
+              ],
+            ),
           ),
-        ),
+        ],
+      ),
+    );
+
+    final popAwareScaffold = _threadController == null
+        ? scaffold
+        : Obx(() {
+            final ctrl = _threadController!;
+            final hasOpenPicker = ctrl.showAttachmentPicker.value ||
+                ctrl.showGamePicker.value ||
+                ctrl.showTextFormattingPanel.value;
+            return PopScope(
+              canPop: !hasOpenPicker,
+              onPopInvokedWithResult: (didPop, _) {
+                if (!didPop) {
+                  _closeOpenComposerPicker();
+                }
+              },
+              child: scaffold,
+            );
+          });
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (!_closeOpenComposerPicker()) {
+            _dismiss();
+          }
+        },
+      },
+      child: Focus(
+        autofocus: !widget.autoFocusComposer,
+        child: popAwareScaffold,
       ),
     );
   }
@@ -689,97 +753,16 @@ class _ReplyThreadViewState extends State<_ReplyThreadView> {
     );
   }
 
-  Widget _buildComposer(BuildContext context, ThemeData theme, bool isIOS) {
-    final canSend = _hasText && !_sending;
-    final fillColor = isIOS
-        ? theme.colorScheme.surface.withValues(alpha: 0.92)
-        : theme.colorScheme.surfaceContainerHigh;
-
+  Widget _buildComposer(BuildContext context) {
+    final threadController = _threadController!;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () {},
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Expanded(
-              child: Container(
-                alignment: Alignment.centerLeft,
-                constraints: const BoxConstraints(minHeight: 40),
-                decoration: BoxDecoration(
-                  color: fillColor,
-                  borderRadius: BorderRadius.circular(isIOS ? 22 : 24),
-                  border: isIOS
-                      ? Border.all(color: theme.colorScheme.outlineVariant.withValues(alpha: 0.65), width: 1)
-                      : null,
-                ),
-                child: Obx(() {
-                  final sendOnSubmit = !kIsWeb && !kIsDesktop && SettingsSvc.settings.sendWithReturn.value;
-                  return Focus(
-                    skipTraversal: true,
-                    onKeyEvent: (node, event) {
-                      if (KeyboardShortcutHandler.isSendKeyEvent(event)) {
-                        _sendReply();
-                        return KeyEventResult.handled;
-                      }
-                      return KeyEventResult.ignored;
-                    },
-                    child: TextField(
-                      controller: _textController,
-                      focusNode: _focusNode,
-                      minLines: 1,
-                      maxLines: 4,
-                      keyboardType: TextInputType.multiline,
-                      textCapitalization: TextCapitalization.sentences,
-                      textInputAction: KeyboardShortcutHandler.textInputAction(),
-                      textAlignVertical: TextAlignVertical.center,
-                      onSubmitted: sendOnSubmit ? (_) => _sendReply() : null,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        height: 1.25,
-                        leadingDistribution: TextLeadingDistribution.even,
-                        color: theme.colorScheme.onSurface,
-                      ),
-                      decoration: InputDecoration(
-                        hintText: isIOS ? 'Reply in thread...' : 'Reply...',
-                        hintStyle: theme.textTheme.bodyMedium?.copyWith(
-                          height: 1.25,
-                          leadingDistribution: TextLeadingDistribution.even,
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                        isDense: true,
-                        border: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                      ),
-                    ),
-                  );
-                }),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 1),
-              child: Material(
-                color: canSend ? theme.colorScheme.primary : theme.colorScheme.surfaceContainerHighest,
-                shape: const CircleBorder(),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: canSend ? _sendReply : null,
-                  child: SizedBox(
-                    width: 38,
-                    height: 38,
-                    child: Center(
-                      child: Icon(
-                        isIOS ? CupertinoIcons.arrow_up : Icons.send_rounded,
-                        size: 19,
-                        color: canSend ? theme.colorScheme.onPrimary : theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.65),
+        child: ConversationTextField(
+          parentController: threadController,
+          autoFocus: widget.autoFocusComposer,
         ),
       ),
     );

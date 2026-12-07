@@ -193,16 +193,18 @@ class _PickedAttachmentState extends State<PickedAttachment> with AutomaticKeepA
                               onPressed: () {
                                 if (widget.controller != null) {
                                   widget.controller!.pickedAttachments.removeAt(widget.pickedAttachmentIndex);
-                                  final remaining = widget.controller!.pickedAttachments
-                                      .where((e) => e.path != null)
-                                      .map((e) => e.path!)
-                                      .toList();
-                                  unawaited(ChatsSvc.setChatTextFieldAttachments(widget.controller!.chat, remaining));
-                                  if (kIsWeb) {
-                                    ConversationTextFieldState.syncWebAttachmentDraft(
-                                      widget.controller!.chat.guid,
-                                      widget.controller!.pickedAttachments.toList(),
-                                    );
+                                  if (!widget.controller!.isThreadComposer) {
+                                    final remaining = widget.controller!.pickedAttachments
+                                        .where((e) => e.path != null)
+                                        .map((e) => e.path!)
+                                        .toList();
+                                    unawaited(ChatsSvc.setChatTextFieldAttachments(widget.controller!.chat, remaining));
+                                    if (kIsWeb) {
+                                      ConversationTextFieldState.syncWebAttachmentDraft(
+                                        widget.controller!.chat.guid,
+                                        widget.controller!.pickedAttachments.toList(),
+                                      );
+                                    }
                                   }
                                   // Don't request focus if attachment picker is open
                                   if (!widget.controller!.showAttachmentPicker.value) {
@@ -240,16 +242,18 @@ class _PickedAttachmentState extends State<PickedAttachment> with AutomaticKeepA
                 onPressed: () {
                   if (widget.controller != null) {
                     widget.controller!.pickedAttachments.removeAt(widget.pickedAttachmentIndex);
-                    final remaining = widget.controller!.pickedAttachments
-                        .where((e) => e.path != null)
-                        .map((e) => e.path!)
-                        .toList();
-                    unawaited(ChatsSvc.setChatTextFieldAttachments(widget.controller!.chat, remaining));
-                    if (kIsWeb) {
-                      ConversationTextFieldState.syncWebAttachmentDraft(
-                        widget.controller!.chat.guid,
-                        widget.controller!.pickedAttachments.toList(),
-                      );
+                    if (!widget.controller!.isThreadComposer) {
+                      final remaining = widget.controller!.pickedAttachments
+                          .where((e) => e.path != null)
+                          .map((e) => e.path!)
+                          .toList();
+                      unawaited(ChatsSvc.setChatTextFieldAttachments(widget.controller!.chat, remaining));
+                      if (kIsWeb) {
+                        ConversationTextFieldState.syncWebAttachmentDraft(
+                          widget.controller!.chat.guid,
+                          widget.controller!.pickedAttachments.toList(),
+                        );
+                      }
                     }
                     // Don't request focus if attachment picker is open
                     if (!widget.controller!.showAttachmentPicker.value) {

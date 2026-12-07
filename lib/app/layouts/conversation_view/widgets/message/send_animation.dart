@@ -19,6 +19,158 @@ import 'package:simple_animations/simple_animations.dart';
 class SendAnimation extends CustomStateful<ConversationViewController> {
   const SendAnimation({super.key, required super.parentController});
 
+  static Attachment _outgoingAttachment(PlatformFile file) => Attachment(
+        isOutgoing: true,
+        mimeType: mime(file.path) ?? mime(file.name),
+        uti: "public.jpg",
+        transferName: file.name,
+        totalBytes: file.size,
+        // Store the original source path in metadata so prepAttachments can copy it.
+        // For bytes-only files (clipboard/GIF keyboard), store bytes in the transient field
+        // so prepAttachments can write them to disk.
+        metadata: file.path != null ? {'source_path': file.path} : null,
+        bytes: file.path == null ? file.bytes : null,
+      );
+
+  /// Dispatches [data] into [OutgoingMsgHandler] for [controller] and returns the queued text
+  /// [Message] (when [data] includes text or a subject) so an active [SendAnimation] can animate it.
+  static Future<Message?> dispatchSend(
+    ConversationViewController controller,
+    SendData data, {
+    bool holdGate = false,
+  }) async {
+    // do not add anything above this line, the attachments must be extracted first
+    final attachments = List<PlatformFile>.from(data.attachments);
+    final text = data.text;
+    // The pill row holds two kinds of pill. Smart replies are ML suggestions and
+    // are cleared once the outgoing message is inserted; quick actions ("Attach
+    // recent photo", "Jump to oldest unread") are the app's own and survive a
+    // send.
+    //
+    // A row of only smart replies is about to disappear, so hide it now, before
+    // the landing target is computed below. Otherwise it vanishes mid-flight,
+    // shrinking _animationBottomOffset while AnimatedPositioned is still heading
+    // for the old, taller target, and the bubble lands too high and snaps down.
+    //
+    // A row with any quick action keeps its height through the send, so that
+    // height has to stay in the target or the bubble lands a row too low and
+    // hops up.
+    if (controller.showPillRow.value && !controller.pillRowHasQuickActions) {
+      controller.updatePillRowLayout(visible: false, height: 0);
+    }
+    if (!controller.isThreadComposer && SettingsSvc.settings.scrollToBottomOnSend.value) {
+      await controller.scrollToBottom();
+    }
+    final hasSendContent = !(isNullOrEmptyString(text) &&
+        isNullOrEmptyString(data.subject) &&
+        attachments.isEmpty &&
+        controller.pickedAttachments.isEmpty);
+    if (hasSendContent && SettingsSvc.settings.soundVolume.value > 0) {
+      unawaited(playAppSound(
+        AppSounds.messageSent,
+        customPath: SettingsSvc.settings.sendSoundPath.value,
+        volume: SettingsSvc.settings.soundVolume.value / 100.0,
+      ));
+    }
+
+    // Several files go as one message, as in Messages, when the server can
+    final sendTogether = attachments.length > 1 &&
+        !data.isAudioMessage &&
+        attachments.every((f) => f.balloonBundleId == null) &&
+        SettingsSvc.canSendAttachmentsTogether;
+    if (sendTogether) {
+      final message = Message(
+        text: "",
+        dateCreated: DateTime.now(),
+        hasAttachments: true,
+        isFromMe: true,
+        handleId: 0,
+        threadOriginatorGuid: data.replyGuid,
+        threadOriginatorPart: "${data.replyPart ?? 0}:0:0",
+        expressiveSendStyleId: data.effectId,
+      );
+      message.generateTempGuid();
+      await OutgoingMsgHandler.queue(
+        OutgoingMultiAttachment(
+          chat: controller.chat,
+          message: message,
+          attachments: attachments.map(_outgoingAttachment).toList(),
+        ),
+      );
+    }
+
+    for (int i = 0; !sendTogether && i < attachments.length; i++) {
+      final file = attachments[i];
+      final attachment = _outgoingAttachment(file);
+
+      final message = Message(
+        text: "",
+        dateCreated: DateTime.now(),
+        hasAttachments: true,
+        balloonBundleId: file.balloonBundleId,
+        isFromMe: true,
+        handleId: 0,
+        threadOriginatorGuid: i == 0 ? data.replyGuid : null,
+        threadOriginatorPart: i == 0 ? "${data.replyPart ?? 0}:0:0" : null,
+        expressiveSendStyleId: data.effectId,
+      );
+      message.generateTempGuid();
+      attachment.guid = message.guid;
+      await OutgoingMsgHandler.queue(
+        OutgoingAttachment(
+          chat: controller.chat,
+          message: message,
+          attachment: attachment,
+          isAudioMessage: data.isAudioMessage,
+        ),
+      );
+    }
+
+    if (text.isEmpty && data.subject.isEmpty) {
+      return null;
+    }
+
+    final runs = MentionTextEditingController.attributedRuns(text, data.runs);
+    final queuedMessage = Message(
+      text: text.isEmpty && data.subject.isNotEmpty ? data.subject : text,
+      subject: text.isEmpty && data.subject.isNotEmpty ? null : data.subject,
+      threadOriginatorGuid: attachments.isEmpty ? data.replyGuid : null,
+      threadOriginatorPart: attachments.isEmpty ? "${data.replyPart ?? 0}:0:0" : null,
+      expressiveSendStyleId: data.effectId,
+      dateCreated: DateTime.now(),
+      hasAttachments: false,
+      isFromMe: true,
+      handleId: 0,
+      hasDdResults: true,
+      attributedBody: [if (runs.isNotEmpty) AttributedBody(string: text, runs: runs)],
+    );
+    if (holdGate) {
+      // Close the message list gate before the outgoing message is queued, so
+      // that a message arriving during the flight can't insert into the list or
+      // toggle the rows below it and move the landing target computed by
+      // _animationBottomOffset. Nothing waits on this — deferred work replays
+      // as soon as the bubble is torn down below (or on dispose, or via the
+      // gate's watchdog if this frame's onEnd never fires).
+      //
+      // The outgoing message this animation lands on is queued *after* the hold
+      // but bypasses the gate in MessagesView.handleNewMessage, so the send is
+      // never delayed by its own hold.
+      controller.messageListGate.hold();
+    }
+    OutgoingMsgHandler.queue(
+      (queuedMessage.attributedBody.isNotEmpty)
+          ? OutgoingMultipartMessage(
+              chat: controller.chat,
+              message: queuedMessage,
+            )
+          : OutgoingMessage(
+              chat: controller.chat,
+              message: queuedMessage,
+            ),
+    );
+    return queuedMessage;
+  }
+
   @override
   CustomState createState() => _SendAnimationState();
 }
@@ -98,6 +250,7 @@ class _SendAnimationState extends CustomState<SendAnimation, SendData, Conversat
   void initState() {
     super.initState();
     controller.sendFunc = send;
+    controller.hasSendAnimation = true;
     // Capture the resting (empty, single-line) text field height from the
     // RenderBox after the first layout pass. Must be deferred because the widget hasn't been laid
     // out yet during initState.
@@ -146,145 +299,16 @@ class _SendAnimationState extends CustomState<SendAnimation, SendData, Conversat
     // The widget can be torn down mid-flight (user leaves the chat while the
     // bubble is traveling), in which case onEnd never runs. Open the gate here
     // so anything deferred behind this send still reaches the list.
+    if (identical(controller.sendFunc, send)) {
+      controller.hasSendAnimation = false;
+    }
     controller.messageListGate.release();
     super.dispose();
   }
 
-  Attachment _outgoingAttachment(PlatformFile file) => Attachment(
-        isOutgoing: true,
-        mimeType: mime(file.path) ?? mime(file.name),
-        uti: "public.jpg",
-        transferName: file.name,
-        totalBytes: file.size,
-        // Store the original source path in metadata so prepAttachments can copy it.
-        // For bytes-only files (clipboard/GIF keyboard), store bytes in the transient field
-        // so prepAttachments can write them to disk.
-        metadata: file.path != null ? {'source_path': file.path} : null,
-        bytes: file.path == null ? file.bytes : null,
-      );
-
   Future<void> send(SendData data) async {
-    // do not add anything above this line, the attachments must be extracted first
-    final attachments = List<PlatformFile>.from(data.attachments);
-    final text = data.text;
-    // The pill row holds two kinds of pill. Smart replies are ML suggestions and
-    // are cleared once the outgoing message is inserted; quick actions ("Attach
-    // recent photo", "Jump to oldest unread") are the app's own and survive a
-    // send.
-    //
-    // A row of only smart replies is about to disappear, so hide it now, before
-    // the landing target is computed below. Otherwise it vanishes mid-flight,
-    // shrinking _animationBottomOffset while AnimatedPositioned is still heading
-    // for the old, taller target, and the bubble lands too high and snaps down.
-    //
-    // A row with any quick action keeps its height through the send, so that
-    // height has to stay in the target or the bubble lands a row too low and
-    // hops up.
-    if (controller.showPillRow.value && !controller.pillRowHasQuickActions) {
-      controller.updatePillRowLayout(visible: false, height: 0);
-    }
-    if (SettingsSvc.settings.scrollToBottomOnSend.value) {
-      await controller.scrollToBottom();
-    }
-    final hasSendContent = !(isNullOrEmptyString(text) && isNullOrEmptyString(data.subject) && controller.pickedAttachments.isEmpty);
-    if (hasSendContent && SettingsSvc.settings.soundVolume.value > 0) {
-      unawaited(playAppSound(
-        AppSounds.messageSent,
-        customPath: SettingsSvc.settings.sendSoundPath.value,
-        volume: SettingsSvc.settings.soundVolume.value / 100.0,
-      ));
-    }
-
-    // Several files go as one message, as in Messages, when the server can
-    final sendTogether = attachments.length > 1 &&
-        !data.isAudioMessage &&
-        attachments.every((f) => f.balloonBundleId == null) &&
-        SettingsSvc.canSendAttachmentsTogether;
-    if (sendTogether) {
-      final message = Message(
-        text: "",
-        dateCreated: DateTime.now(),
-        hasAttachments: true,
-        isFromMe: true,
-        handleId: 0,
-        threadOriginatorGuid: data.replyGuid,
-        threadOriginatorPart: "${data.replyPart ?? 0}:0:0",
-        expressiveSendStyleId: data.effectId,
-      );
-      message.generateTempGuid();
-      await OutgoingMsgHandler.queue(
-        OutgoingMultiAttachment(
-          chat: controller.chat,
-          message: message,
-          attachments: attachments.map(_outgoingAttachment).toList(),
-        ),
-      );
-    }
-
-    for (int i = 0; !sendTogether && i < attachments.length; i++) {
-      final file = attachments[i];
-      final attachment = _outgoingAttachment(file);
-
-      final message = Message(
-        text: "",
-        dateCreated: DateTime.now(),
-        hasAttachments: true,
-        balloonBundleId: file.balloonBundleId,
-        isFromMe: true,
-        handleId: 0,
-        threadOriginatorGuid: i == 0 ? data.replyGuid : null,
-        threadOriginatorPart: i == 0 ? "${data.replyPart ?? 0}:0:0" : null,
-        expressiveSendStyleId: data.effectId,
-      );
-      message.generateTempGuid();
-      attachment.guid = message.guid;
-      await OutgoingMsgHandler.queue(
-        OutgoingAttachment(
-          chat: controller.chat,
-          message: message,
-          attachment: attachment,
-          isAudioMessage: data.isAudioMessage,
-        ),
-      );
-    }
-
-    if (text.isNotEmpty || data.subject.isNotEmpty) {
-      final runs = MentionTextEditingController.attributedRuns(text, data.runs);
-      final _message = Message(
-        text: text.isEmpty && data.subject.isNotEmpty ? data.subject : text,
-        subject: text.isEmpty && data.subject.isNotEmpty ? null : data.subject,
-        threadOriginatorGuid: attachments.isEmpty ? data.replyGuid : null,
-        threadOriginatorPart: attachments.isEmpty ? "${data.replyPart ?? 0}:0:0" : null,
-        expressiveSendStyleId: data.effectId,
-        dateCreated: DateTime.now(),
-        hasAttachments: false,
-        isFromMe: true,
-        handleId: 0,
-        hasDdResults: true,
-        attributedBody: [if (runs.isNotEmpty) AttributedBody(string: text, runs: runs)],
-      );
-      // Close the message list gate before the outgoing message is queued, so
-      // that a message arriving during the flight can't insert into the list or
-      // toggle the rows below it and move the landing target computed by
-      // _animationBottomOffset. Nothing waits on this — deferred work replays
-      // as soon as the bubble is torn down below (or on dispose, or via the
-      // gate's watchdog if this frame's onEnd never fires).
-      //
-      // The outgoing message this animation lands on is queued *after* the hold
-      // but bypasses the gate in MessagesView.handleNewMessage, so the send is
-      // never delayed by its own hold.
-      controller.messageListGate.hold();
-      OutgoingMsgHandler.queue(
-        (_message.attributedBody.isNotEmpty)
-            ? OutgoingMultipartMessage(
-                chat: controller.chat,
-                message: _message,
-              )
-            : OutgoingMessage(
-                chat: controller.chat,
-                message: _message,
-              ),
-      );
+    final queuedMessage = await SendAnimation.dispatchSend(controller, data, holdGate: true);
+    if (queuedMessage != null) {
       setState(() {
         // Freeze the landing target for the whole flight. Computed here rather
         // than in build() so it reflects the layout at the moment of the send —
@@ -296,7 +320,7 @@ class _SendAnimationState extends CustomState<SendAnimation, SendData, Conversat
           end: 0,
         );
         control = Control.play;
-        message = _message;
+        message = queuedMessage;
       });
     }
     super.updateWidget(data);

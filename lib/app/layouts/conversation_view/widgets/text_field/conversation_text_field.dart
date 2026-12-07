@@ -40,7 +40,10 @@ class ConversationTextField extends CustomStateful<ConversationViewController> {
   const ConversationTextField({
     super.key,
     required super.parentController,
+    this.autoFocus = false,
   });
+
+  final bool autoFocus;
 
   static ConversationTextFieldState? of(BuildContext context) {
     return context.findAncestorStateOfType<ConversationTextFieldState>();
@@ -85,13 +88,21 @@ class ConversationTextFieldState extends CustomState<ConversationTextField, void
     super.initState();
     forceDelete = false;
 
-    // Load the initial chat drafts
-    getDrafts();
+    // Load the initial chat drafts (main composer only; thread composers stay clean).
+    if (!controller.isThreadComposer) {
+      getDrafts();
+    }
 
     // Save state
     localController.oldTextFieldSelection.value = controller.textController.selection;
 
-    if (controller.fromChatCreator) {
+    if (controller.isThreadComposer) {
+      if (widget.autoFocus) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) controller.focusNode.requestFocus();
+        });
+      }
+    } else if (controller.fromChatCreator) {
       controller.focusNode.requestFocus();
     } else if (SettingsSvc.settings.autoOpenKeyboard.value && !controller.fromSearchResult) {
       _cancelAutoFocusTransition = runAfterRouteTransition(context, () {
@@ -198,7 +209,7 @@ class ConversationTextFieldState extends CustomState<ConversationTextField, void
 
   void textListener(bool subject) {
     // OPTIMIZATION: Debounce draft saving to avoid database writes on every keystroke
-    if (!subject) {
+    if (!subject && !controller.isThreadComposer) {
       localController.debounceDraftSave?.cancel();
       localController.debounceDraftSave = Timer(const Duration(milliseconds: 500), () {
         unawaited(ChatsSvc.setChatTextFieldText(chat, controller.textController.text,
@@ -287,20 +298,22 @@ class ConversationTextFieldState extends CustomState<ConversationTextField, void
   void dispose() {
     _cancelAutoFocusTransition?.call();
     _cancelAutoFocusTransition = null;
-    final hasDraft = controller.textController.text.trim().isNotEmpty;
-    final draftAttachments = controller.pickedAttachments.where((e) => e.path != null).map((e) => e.path!).toList();
-    if (kIsWeb) {
-      syncWebAttachmentDraft(chatGuid, controller.pickedAttachments.toList());
+    if (!controller.isThreadComposer) {
+      final hasDraft = controller.textController.text.trim().isNotEmpty;
+      final draftAttachments = controller.pickedAttachments.where((e) => e.path != null).map((e) => e.path!).toList();
+      if (kIsWeb) {
+        syncWebAttachmentDraft(chatGuid, controller.pickedAttachments.toList());
+      }
+      final draftText = hasDraft ? controller.textController.text : '';
+      final draftRuns = hasDraft ? controller.textController.runs : const <Run>[];
+      final draftChat = chat;
+      // The tree is locked during dispose, and updating ChatState here would rebuild Obx widgets (the chat tile's
+      // draft line) mid-finalize, so defer the update until after the frame's teardown.
+      Future.microtask(() {
+        unawaited(ChatsSvc.setChatTextFieldText(draftChat, draftText, runs: draftRuns));
+        unawaited(ChatsSvc.setChatTextFieldAttachments(draftChat, draftAttachments));
+      });
     }
-    final draftText = hasDraft ? controller.textController.text : '';
-    final draftRuns = hasDraft ? controller.textController.runs : const <Run>[];
-    final draftChat = chat;
-    // The tree is locked during dispose, and updating ChatState here would rebuild Obx widgets (the chat tile's
-    // draft line) mid-finalize, so defer the update until after the frame's teardown.
-    Future.microtask(() {
-      unawaited(ChatsSvc.setChatTextFieldText(draftChat, draftText, runs: draftRuns));
-      unawaited(ChatsSvc.setChatTextFieldAttachments(draftChat, draftAttachments));
-    });
 
     controller.focusNode.removeListener(_onFocusChange);
     controller.subjectFocusNode.removeListener(_onSubjectFocusChange);
@@ -412,7 +425,7 @@ class ConversationTextFieldState extends CustomState<ConversationTextField, void
       if (text.isEmpty &&
           controller.subjectTextController.text.isEmpty &&
           !SettingsSvc.settings.privateAPIAttachmentSend.value) {
-        if (controller.replyToMessage != null) {
+        if (controller.effectiveReplyGuid != null) {
           return showSnackbar("Error", "Turn on Private API Attachment Send to send replies with media!",
               type: SnackbarType.error);
         } else if (effect != null) {
@@ -450,10 +463,13 @@ class ConversationTextFieldState extends CustomState<ConversationTextField, void
         text: text,
         runs: controller.textController.sendableRuns,
         subject: controller.subjectTextController.text,
-        replyGuid: isRcs
-            ? replyTarget?.message.guid
-            : (replyTarget?.message.threadOriginatorGuid ?? replyTarget?.message.guid),
-        replyPart: isNestedReply ? replyTarget!.message.normalizedThreadPart : replyTarget?.partIndex,
+        replyGuid: controller.pinnedReplyGuid ??
+            (isRcs
+                ? replyTarget?.message.guid
+                : (replyTarget?.message.threadOriginatorGuid ?? replyTarget?.message.guid)),
+        replyPart: controller.pinnedReplyGuid != null
+            ? (controller.pinnedReplyPart ?? 0)
+            : (isNestedReply ? replyTarget!.message.normalizedThreadPart : replyTarget?.partIndex),
         effectId: effect,
       ));
     }
@@ -470,10 +486,12 @@ class ConversationTextFieldState extends CustomState<ConversationTextField, void
     controller.replyToMessage = null;
     controller.scheduledDate.value = null;
     localController.debounceTyping = null;
-    // Clear the draft now that the message has been sent.
-    _webAttachmentDrafts.remove(chatGuid);
-    unawaited(ChatsSvc.setChatTextFieldText(chat, ''));
-    unawaited(ChatsSvc.setChatTextFieldAttachments(chat, []));
+    if (!controller.isThreadComposer) {
+      // Clear the draft now that the message has been sent.
+      _webAttachmentDrafts.remove(chatGuid);
+      unawaited(ChatsSvc.setChatTextFieldText(chat, ''));
+      unawaited(ChatsSvc.setChatTextFieldAttachments(chat, []));
+    }
   }
 
   Future<void> openFullCamera({String type = 'camera'}) async {
@@ -559,7 +577,7 @@ class ConversationTextFieldState extends CustomState<ConversationTextField, void
                             audioRecorder: audioRecorder,
                           ),
                         ),
-                        SendAnimation(parentController: controller),
+                        if (!controller.isThreadComposer) SendAnimation(parentController: controller),
                       ],
                     ),
                   ),

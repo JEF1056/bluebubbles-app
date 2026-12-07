@@ -19,7 +19,11 @@ import 'package:get/get.dart';
 ///
 /// Resolves to the image to attach, or null when the user backs out. Only call this when
 /// `ServerDetails.supportsGenmoji` is true — the routes are v2-only.
-Future<GenmojiImage?> showGenmojiDialog(BuildContext context, {required bool isIMessage}) async {
+Future<GenmojiImage?> showGenmojiDialog(
+  BuildContext context, {
+  required bool isIMessage,
+  ConversationViewController? controller,
+}) async {
   final isWide = MediaQuery.sizeOf(context).width >= 600;
   final scheme = context.theme.colorScheme;
 
@@ -46,9 +50,10 @@ Future<GenmojiImage?> showGenmojiDialog(BuildContext context, {required bool isI
   }
 
   final chat = ChatStateScope.maybeChatOf(context);
-  final controller = chat != null && Get.isRegistered<ConversationViewController>(tag: chat.guid)
-      ? Get.find<ConversationViewController>(tag: chat.guid)
-      : null;
+  final resolvedController = controller ??
+      (chat != null && Get.isRegistered<ConversationViewController>(tag: chat.guid)
+          ? Get.find<ConversationViewController>(tag: chat.guid)
+          : null);
 
   GenmojiImage? picked;
   Widget buildCard(BuildContext _) => ComposerPopoverCard(
@@ -63,17 +68,17 @@ Future<GenmojiImage?> showGenmojiDialog(BuildContext context, {required bool isI
         ),
       );
 
-  if (controller != null) {
-    final wasShowingOverlays = controller.showingOverlays;
-    final anchorContext = controller.textFieldKey.currentContext ?? context;
+  if (resolvedController != null) {
+    final wasShowingOverlays = resolvedController.showingOverlays;
+    final anchorContext = resolvedController.textFieldKey.currentContext ?? context;
     await showComposerPopover(
       anchorContext,
-      controller,
+      resolvedController,
       width: 380,
       height: 500,
       builder: buildCard,
     );
-    controller.showingOverlays = wasShowingOverlays;
+    resolvedController.showingOverlays = wasShowingOverlays;
     return picked;
   }
 

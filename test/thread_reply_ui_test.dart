@@ -10,6 +10,7 @@ import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/misc/t
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reply/reply_bubble.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reply/reply_line_painter.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reply/reply_thread_popup.dart';
+import 'package:bluebubbles/app/layouts/conversation_view/widgets/text_field/conversation_text_field.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/text_field/handlers/keyboard_shortcut_handler.dart';
 import 'package:bluebubbles/app/state/chat_state_scope.dart';
 import 'package:bluebubbles/app/state/message_state_scope.dart';
@@ -738,14 +739,14 @@ void main() {
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
 
-      var tf = tester.widget<TextField>(find.byType(TextField));
+      var tf = tester.widget<TextField>(find.byType(TextField).last);
+      expect(find.byType(ConversationTextField), findsOneWidget);
       expect(tf.textInputAction, TextInputAction.newline);
-      expect(tf.onSubmitted, isNull);
 
       SettingsSvc.settings.sendWithReturn.value = true;
       await tester.pump();
 
-      tf = tester.widget<TextField>(find.byType(TextField));
+      tf = tester.widget<TextField>(find.byType(TextField).last);
       expect(tf.textInputAction, TextInputAction.send);
       expect(tf.onSubmitted, isNotNull);
 
@@ -753,11 +754,12 @@ void main() {
       await tester.pump();
     });
 
-    testWidgets('triggerReplyOrOpenThread expands chat bar for standalone message and opens thread UI for threaded messages',
+    testWidgets('triggerReplyOrOpenThread always opens thread UI with isolated ConversationTextField',
         (tester) async {
       final chat = Chat(guid: 'iMessage;-;thread-route', chatIdentifier: 'tr');
       final service = ensureMessagesSvc(chat.guid);
       final cvController = ConversationViewController(chat);
+      cvController.textController.text = 'main draft';
       Get.put<ConversationViewController>(cvController, tag: chat.guid);
       addTearDown(() {
         Get.delete<ConversationViewController>(tag: chat.guid, force: true);
@@ -777,9 +779,9 @@ void main() {
       );
       service.struct.addMessages([standalone, orig, reply]);
 
-      expect(isMessageInThread(standalone, 0, service), isFalse);
-      expect(isMessageInThread(orig, 0, service), isTrue);
-      expect(isMessageInThread(reply, 0, service), isTrue);
+      expect(isMessageInThread(standalone, 0, service, useDb: false), isFalse);
+      expect(isMessageInThread(orig, 0, service, useDb: false), isTrue);
+      expect(isMessageInThread(reply, 0, service, useDb: false), isTrue);
 
       await tester.pumpWidget(
         _wrapApp(
@@ -806,19 +808,36 @@ void main() {
         ),
       );
 
-      // Standalone sets replyToMessage without pushing thread dialog
+      // Standalone message opens the thread UI instead of expanding main chat bar
       await tester.tap(find.text('ReplyStandalone'));
       await tester.pumpAndSettle();
-      expect(cvController.replyToMessage?.message.guid, 'standalone-1');
-      expect(find.byType(TextField), findsNothing);
+      expect(cvController.replyToMessage, isNull);
+      expect(cvController.openThreadRootGuid, 'standalone-1');
+      expect(find.text('Thread'), findsOneWidget);
+      expect(find.byType(ConversationTextField), findsOneWidget);
+      final threadComposer = tester.widget<ConversationTextField>(find.byType(ConversationTextField));
+      expect(threadComposer.parentController, isNot(same(cvController)));
+      expect(threadComposer.parentController.isThreadComposer, isTrue);
+      expect(threadComposer.parentController.pinnedReplyGuid, 'standalone-1');
+      expect(threadComposer.parentController.textController.text, isEmpty);
+      expect(cvController.textController.text, 'main draft');
 
-      // Clear and test reply message -> opens thread UI, does NOT set replyToMessage
-      cvController.replyToMessage = null;
+      // Calling again for the same thread focuses rather than pushing a duplicate modal
+      final element = tester.element(find.byType(ConversationTextField));
+      expect(triggerReplyOrOpenThread(element, standalone, 0, service, cvController), isTrue);
+      await tester.pump();
+      expect(find.byType(ConversationTextField), findsOneWidget);
+
+      // Close and test reply message -> opens thread UI pinned to root originator
+      await tester.tap(find.byTooltip('Close thread'));
+      await tester.pumpAndSettle();
+      expect(cvController.openThreadRootGuid, isNull);
+
       await tester.tap(find.text('ReplyInThread'));
       await tester.pumpAndSettle();
       expect(cvController.replyToMessage, isNull);
       expect(find.text('1 Reply'), findsOneWidget);
-      expect(find.byType(TextField), findsOneWidget);
+      expect(find.byType(ConversationTextField), findsOneWidget);
 
       // Close thread modal via close icon and test originator with replies
       await tester.tap(find.byTooltip('Close thread'));

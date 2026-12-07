@@ -163,7 +163,7 @@ class AttachmentActions {
   static Future<void> schedule(BuildContext context, ConversationViewController controller) async {
     if (controller.pickedAttachments.isNotEmpty) {
       return showSnackbar("Error", "Remove all attachments before scheduling!", type: SnackbarType.error);
-    } else if (controller.replyToMessage != null || controller.subjectTextController.text.isNotEmpty) {
+    } else if (controller.effectiveReplyGuid != null || controller.subjectTextController.text.isNotEmpty) {
       return showSnackbar("Error", "Private API features are not supported when scheduling!", type: SnackbarType.error);
     }
 
@@ -309,7 +309,7 @@ class AttachmentActions {
       );
       return false;
     }
-    final image = await showGenmojiDialog(context, isIMessage: controller.chat.isIMessage);
+    final image = await showGenmojiDialog(context, isIMessage: controller.chat.isIMessage, controller: controller);
     unawaited(GenmojiLibrarySvc.sync());
     if (image == null) return false;
     controller.pickedAttachments.add(

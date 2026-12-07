@@ -137,6 +137,7 @@ class _TextFieldSuffixState extends State<TextFieldSuffix> with ThemeHelpers {
                   ? SendButton(
                       key: const ValueKey('send'),
                       sendMessage: widget.sendMessage,
+                      isScheduled: widget.controller != null ? (widget.controller!.scheduledDate.value != null) : null,
                       onLongPress: () {
                         if (widget.controller!.scheduledDate.value != null) return;
                         sendEffectAction(
@@ -144,8 +145,8 @@ class _TextFieldSuffixState extends State<TextFieldSuffix> with ThemeHelpers {
                           widget.controller!,
                           widget.textController.text,
                           widget.subjectTextController?.text.trim() ?? "",
-                          widget.controller!.replyToMessage?.message.guid,
-                          widget.controller!.replyToMessage?.partIndex,
+                          widget.controller!.effectiveReplyGuid,
+                          widget.controller!.effectiveReplyPart,
                           widget.controller!.chat.guid,
                           widget.sendMessage,
                           widget.textController is MentionTextEditingController
